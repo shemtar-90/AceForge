@@ -378,7 +378,6 @@ table.bp tr:hover td{background:rgba(200,184,152,.12)}
 <div class="mode-tabs">
   <button class="mode-tab active" onclick="switchMode('manual',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/06003781.png" onerror="this.style.display='none'">WeenieForge</button>
   <button class="mode-tab" onclick="switchMode('ai',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/0600314F.png" onerror="this.style.display='none'">QuestForge</button>
-  <button class="mode-tab" onclick="switchMode('lore',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/060026AD.png" onerror="this.style.display='none'">LoreForge</button>
   <button class="mode-tab" onclick="switchMode('gear',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/06003029.png" onerror="this.style.display='none'">GearForge</button>
   <button class="mode-tab" onclick="switchMode('town',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/0600106B.png" onerror="this.style.display='none'">Town Network</button>
   <!-- WorldForge ships hidden while in development; worldApplyVisibility()
@@ -497,43 +496,6 @@ table.bp tr:hover td{background:rgba(200,184,152,.12)}
     <div style="padding:14px 20px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:10px;background:var(--parch-dk)">
       <button onclick="closeServerIdentity()" style="background:none;border:1px solid var(--border);padding:6px 18px;font-family:var(--ui-font);font-size:10px;font-weight:700;letter-spacing:.06em;cursor:pointer;color:var(--ink-dim)">CANCEL</button>
       <button onclick="saveServerIdentity()" style="background:var(--crimson);border:none;padding:6px 18px;font-family:var(--ui-font);font-size:10px;font-weight:700;letter-spacing:.06em;cursor:pointer;color:#fff">SAVE IDENTITY</button>
-    </div>
-  </div>
-</div>
-
-<!-- LOREFORGE WORKSPACE -->
-<div class="workspace" id="loreWS">
-  <div class="lore-sidebar">
-    <div class="lore-sidebar-hdr" style="flex-direction:column;align-items:stretch;gap:7px">
-      <span class="lore-sidebar-title" style="padding-bottom:2px">LOREFORGE</span>
-      <div style="display:flex;gap:6px">
-        <button class="lore-new-btn" onclick="openServerIdentity()" title="Server Identity"
-          style="flex:1;background:transparent;border:1px solid var(--crimson);color:var(--crimson);font-size:9px;padding:4px 6px;white-space:nowrap">⚙ Identity</button>
-        <button class="lore-new-btn" onclick="loreNewConvo()" style="flex:1">+ New</button>
-      </div>
-    </div>
-    <div class="lore-convo-list" id="loreConvoList">
-      <div style="padding:20px 12px;text-align:center;font-family:var(--ui-font);font-style:italic;font-size:12px;color:var(--ink-faint)">No conversations yet</div>
-    </div>
-  </div>
-  <div class="lore-main">
-    <div class="lore-no-sel" id="loreNoSel">Select or create a conversation to begin</div>
-    <div id="loreChat" style="display:none;flex:1;flex-direction:column;overflow:hidden">
-      <div class="lore-chat-hdr">
-        <span class="lore-chat-title" id="loreChatTitle" contenteditable="true"
-          onblur="loreRenameConvo(this.textContent)">Conversation</span>
-        <span style="font-family:var(--ui-font);font-style:italic;font-size:11px;color:var(--ink-faint)" id="loreStatus"></span>
-      </div>
-      <div style="position:relative;flex:1;min-height:0;display:flex;flex-direction:column">
-        <div class="lore-messages" id="loreMessages"></div>
-        <button id="loreJumpBtn" onclick="loreJumpToCurrent()" style="display:none;position:absolute;bottom:12px;right:16px;background:var(--crimson);border:none;color:#fff;cursor:pointer;font-family:var(--ui-font);font-size:9px;font-weight:700;letter-spacing:.08em;padding:6px 14px;border-radius:99px;box-shadow:0 2px 8px rgba(0,0,0,.3);align-items:center;gap:5px;z-index:10">&#x25BC; Jump to Current</button>
-      </div>
-      <div class="lore-input-wrap">
-        <textarea class="lore-input" id="loreInput" placeholder="Ask about lore, quest design, NPC dialogue, server ideas..." rows="1"
-          onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();loreSend()}"
-          oninput="this.style.height='auto';this.style.height=Math.min(this.scrollHeight,160)+'px'"></textarea>
-        <button class="lore-send-btn" id="loreSendBtn" onclick="loreSend()">SEND</button>
-      </div>
     </div>
   </div>
 </div>
@@ -749,12 +711,6 @@ table.bp tr:hover td{background:rgba(200,184,152,.12)}
       <div style="font-family:var(--ui-font);font-style:italic;color:var(--ink-dim);font-size:13px">Select a quest type and fill in the details — SQL is generated with guaranteed accuracy.</div>
     </div>
 
-    <!-- WHAT DO YOU WANT? — AI fills the form from a plain-English prompt -->
-    <button onclick="openWhatDoYouWant()" title="Describe your quest in plain English and let AI fill the form"
-      style="width:100%;box-sizing:border-box;margin-bottom:12px;padding:10px 14px;font-family:var(--ui-font);font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;background:linear-gradient(90deg,var(--crimson),#7a2e2e);color:#fff;border:1px solid var(--border);border-radius:3px;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.25)">
-      ✦ What Do You Want? <span style="font-weight:400;text-transform:none;opacity:.85;font-style:italic">— describe it, AI fills the form</span>
-    </button>
-
     <!-- QUEST TYPE TABS -->
     <div id="questTypeTabs" style="display:flex;gap:0;border:1px solid var(--border);border-radius:3px;overflow:hidden;margin-bottom:14px">
       <button class="qtab active" id="qtab_kill_task" onclick="selectQuestType('batch_kill_task',this)"
@@ -778,7 +734,6 @@ table.bp tr:hover td{background:rgba(200,184,152,.12)}
 
     <!-- ACTION BAR -->
     <div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-shrink:0">
-      <button onclick="openOllamaSetup()" style="font-family:var(--ui-font);font-size:9px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:5px 12px;border:1px solid var(--border);background:transparent;color:var(--ink-dim);cursor:pointer;border-radius:2px">⟳ LOCAL AI</button>
       <button class="ai-gen-btn" id="aiGenBtn" onclick="generateQuestTemplate()" title="Generate all quest files">▶ Generate</button>
       <button class="ai-gen-btn" onclick="clearQuestForm()" style="background:transparent;border:1px solid var(--border);color:var(--ink-mid)">🗑 Clear</button>
       <button class="ai-gen-btn" id="aiSaveAllBtn" onclick="saveAllQuestFiles()" style="background:transparent;border:1px solid var(--border);color:var(--ink-mid);display:none">💾 Save All</button>
@@ -820,30 +775,6 @@ table.bp tr:hover td{background:rgba(200,184,152,.12)}
           <button class="mode-toggle-btn" data-mode="light" onclick="setMode('light')">☀ Light</button>
           <button class="mode-toggle-btn" data-mode="dark" onclick="setMode('dark')">☾ Dark</button>
         </div>
-      </div>
-      <div class="sec-title">Local AI (Ollama)</div>
-      <p style="font-family:var(--ui-font);font-style:italic;font-size:13px;color:var(--green);margin-bottom:10px;line-height:1.6">
-        ✓ Local &amp; free — no API key, no token limits, no cost.
-        Install from <a href="https://ollama.com" style="color:var(--gold)">ollama.com</a>
-      </p>
-      <div id="settingsOllamaStatus" style="margin-bottom:10px;font-family:var(--ui-font);font-size:10px;color:var(--ink-dim)">Checking Ollama…</div>
-      <button class="top-btn" onclick="closeSettings();openOllamaSetup()" style="padding:7px 16px;font-size:10px;display:flex;align-items:center;gap:8px;margin-bottom:14px">
-        <span>⟳</span> <span>Open Local AI Setup</span>
-      </button>
-      <input type="hidden" id="sProvider" value="ollama">
-      <input type="hidden" id="sApiKey" value="">
-      <input type="hidden" id="sBaseUrl" value="http://localhost:11434/v1">
-      <input type="hidden" id="sApiKeyField">
-      <input type="hidden" id="sBaseUrlField">
-      <input type="hidden" id="sBaseUrlPreset">
-      <div class="sf">
-        <label class="sf-label">Model</label>
-        <input type="text" id="sModel" placeholder="e.g. qwen2.5-coder:7b" style="width:100%">
-        <div id="sModelHints" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"></div>
-      </div>
-      <div style="margin-top:10px;display:flex;align-items:center;gap:10px">
-        <button class="top-btn" onclick="testOllamaConnection()">⚡ Test Connection</button>
-        <span id="sTestResult" style="font-family:var(--ui-font);font-size:10px;font-weight:700"></span>
       </div>
       <div class="sec-title">Icon Library</div>
       <div id="libStatus" style="margin-bottom:10px">
@@ -7770,8 +7701,6 @@ function switchMode(mode,btn){
   document.getElementById('manualWS').classList.toggle('active', mode==='manual');
   const aiWS=document.getElementById('aiWS');
   if(aiWS) aiWS.classList.toggle('active', mode==='ai');
-  const loreWS=document.getElementById('loreWS');
-  if(loreWS) loreWS.classList.toggle('active', mode==='lore');
   const gearWS=document.getElementById('gearWS');
   if(gearWS) gearWS.classList.toggle('active', mode==='gear');
   const townWS=document.getElementById('townWS');
@@ -7781,7 +7710,6 @@ function switchMode(mode,btn){
   const modforgeWS=document.getElementById('modforgeWS');
   if(modforgeWS) modforgeWS.classList.toggle('active', mode==='modforge');
   if(mode==='modforge' && typeof mfInit==='function') mfInit();
-  if(mode==='lore') loreInit();
   if(mode==='gear') gearInit();
   if(mode==='town') townInit();
   // WorldForge sizes its canvas from the container, so it can only initialise
@@ -11642,7 +11570,7 @@ function doUpdate(){
 }
 
 // Reuse ollama_setup events for update download progress
-window.addEventListener('ollama_setup',e=>{
+window.addEventListener('update_progress',e=>{
   const d=e.detail;
   if(d.event==='download_progress'||d.event==='download_start'){
     const bar=document.getElementById('updateProgressBar');
@@ -11994,46 +11922,15 @@ function openSettings(){
   document.querySelectorAll('.mode-toggle-btn').forEach(function(b){
     b.classList.toggle('active', b.dataset.mode===_currentMode);
   });
-  // Sync AI mode toggle state to current provider
-  setTimeout(function(){
-    var provSel=document.getElementById('sProvider');
-    if(provSel && provSel.value==='ollama') applyAIMode('local');
-    else applyAIMode('api');
-  }, 50);
   $('settingsOverlay').classList.add('open');
   renderWcidRanges(); // browser mode / pre-config default rows; re-rendered from config below
   _refreshDatStatus();
   refreshLibStatus();
-  // Update Ollama status in Settings panel
-  if(window.pywebview){
-    window.pywebview.api.check_ollama().then(s=>{
-      const el=$('settingsOllamaStatus');
-      if(!el) return;
-      if(s.running && s.models && s.models.length>0){
-        el.style.color='var(--green)';
-        el.textContent=`✅ Ollama running — ${s.models[0]} active`;
-      } else if(s.installed){
-        el.style.color='var(--gold)';
-        el.textContent='⟳ Ollama installed but not running — open setup to launch';
-      } else {
-        el.style.color='var(--ink-dim)';
-        el.textContent='⬜ Ollama not installed — click below to set up';
-      }
-    });
-  }
   if(window.pywebview){
     window.pywebview.api.get_config().then(cfg=>{
       appConfig=cfg;
-      // If saved as compatible with ollama mode, restore the ollama UI selection
-      const effectiveProvider=(cfg.ollama_mode&&cfg.provider==='compatible')?'ollama':(cfg.provider||'anthropic');
-      setV('sProvider',effectiveProvider);onProviderChange();
-      setV('sModel',cfg.model||'claude-sonnet-4-20250514');
       const autoOpen=$('sAutoOpen');
       if(autoOpen) autoOpen.checked=(cfg.auto_open_folder!==false);
-      setV('sBaseUrl',cfg.base_url||'');
-      $('sApiKey').placeholder=cfg.api_key_set?'(already set — paste new key to change)':'Paste your API key here';
-      const savedBadge=$('apiKeySavedBadge');
-      if(savedBadge) savedBadge.style.display=cfg.api_key_set?'inline':'none';
       setV('sServerName',cfg.server_name||'Server Name');
       setV('sAuthor',cfg.author||'');
       setV('sOutputDir',cfg.output_dir||'');
@@ -12045,11 +11942,6 @@ function openSettings(){
       _baseWcidRanges=(Array.isArray(cfg.base_wcid_ranges)&&cfg.base_wcid_ranges.length
         ?cfg.base_wcid_ranges:DEFAULT_BASE_WCID_RANGES).map(function(r){return Object.assign({},r);});
       renderWcidRanges();
-      const preset=$('sBaseUrlPreset');
-      preset.innerHTML='<option value="">— choose a known endpoint —</option>';
-      Object.entries(cfg.known_endpoints||{}).forEach(([name,url])=>{
-        const o=document.createElement('option');o.value=url;o.textContent=name;preset.appendChild(o);
-      });
     });
   }
 }
@@ -12263,9 +12155,8 @@ function collectWcidRanges(){
   });
 })();
 function saveSettings(){
-  const data={provider:$('sProvider').value,model:$('sModel').value.trim(),base_url:($('sBaseUrl').value||'').trim(),server_name:$('sServerName').value.trim()||'Server Name',author:$('sAuthor').value.trim(),output_dir:$('sOutputDir').value.trim(),
+  const data={server_name:$('sServerName').value.trim()||'Server Name',author:$('sAuthor').value.trim(),output_dir:$('sOutputDir').value.trim(),
     weenie_output_dir:$('sWeenieOutputDir').value.trim(),recipe_output_dir:$('sRecipeOutputDir').value.trim(),quest_output_dir:$('sQuestOutputDir').value.trim(),event_output_dir:$('sEventOutputDir').value.trim(),clothingbase_output_dir:$('sClothingBaseOutputDir').value.trim()};
-  const apiKey=$('sApiKey').value.trim();if(apiKey)data.api_key=apiKey;
   const wcidRanges=collectWcidRanges();
   if(!wcidRanges){toast('⚠ Fix the Base WCID Ranges before saving.',3000);return;}
   data.base_wcid_ranges=wcidRanges;
@@ -12274,7 +12165,6 @@ function saveSettings(){
     window.pywebview.api.save_config(data).then(r=>{
       if(r.success){
         toast('Settings saved.');
-        appConfig.api_key_set=appConfig.api_key_set||!!data.api_key;
         appConfig.server_name=data.server_name;
         updateAIButtonState();
       }
@@ -12500,7 +12390,6 @@ var KILL_TASK_FIELDS = [
     {id:'use_item_giver', label:'Use an Item as the giver (instead of an NPC)', type:'toggle', required:false, help:'Item = a contract you Use to start, then Use again to turn in. No dialogue or personality — plain broadcast messages, based on the Kill Contract template.'},
     {id:'npc_name',       label:'NPC / Item Name',    type:'text',   placeholder:'e.g. Ulgrim the Unpleasant  /  Kill Contract', required:true},
     {id:'npc_description',label:'Personality',        type:'text',   placeholder:'e.g. Gruff, dismissive',     required:false, help:'Used to write NPC dialogue in the right voice.', showWhen:{toggle:'use_item_giver', value:'no'}},
-    {id:'use_ai_dialogue',label:'AI-Written Dialogue', type:'toggle', default:'yes', required:false, help:'Yes: the AI rewrites this NPC’s lines in the personality above (slower, needs an API key). No: use the generic templated dialogue (instant). Ignored when no Personality is given.', showWhen:{toggle:'use_item_giver', value:'no'}},
     {id:'item_icon',      label:'Item Icon',          type:'icon',   placeholder:'0x060030A8',                 required:false, help:'Pick the contract item icon. Falls back to the template icon if left blank.', showWhen:{toggle:'use_item_giver', value:'yes'}},
     {id:'item_wcid',      label:'Item WCID (optional)', type:'number', placeholder:'auto — 860000 range',       required:false, help:'Leave blank to auto-assign in the kill_contracts (860000) range.', showWhen:{toggle:'use_item_giver', value:'yes'}},
   {type:'endsection'},
@@ -12546,7 +12435,6 @@ var ITEM_TURNIN_FIELDS = [
   {type:'section', label:'NPC',      icon:'NPC', id:'s_npc',      open:true},
     {id:'npc_name',          label:'NPC Name',            type:'text',   placeholder:'e.g. Ulgrim the Unpleasant',      required:true},
     {id:'npc_description',   label:'Personality',         type:'text',   placeholder:'e.g. Gruff, impatient',           required:false},
-    {id:'use_ai_dialogue',   label:'AI-Written Dialogue', type:'toggle', default:'yes', required:false, help:'Yes: the AI rewrites this NPC’s lines in the personality above (slower, needs an API key). No: use the generic templated dialogue (instant). Ignored when no Personality is given.'},
     {id:'npc_creature_type', label:'NPC Creature Type',   type:'select', options:_CT, default:'Human (31)',             required:false, help:'NPCs can be any creature type — Human is the standard.'},
     {id:'npc_setup_model',   label:'NPC 3D Model',        type:'model3d', ctypeField:'npc_creature_type',               required:false},
   {type:'endsection'},
@@ -12602,7 +12490,6 @@ var DELIVERY_FIELDS = [
   {type:'section', label:'NPC A — Quest Giver', icon:'NPC', id:'s_npca', open:true},
     {id:'npc_a_name',        label:'NPC Name',            type:'text',   placeholder:'e.g. Merchant Anton',       required:true,  help:'Gives the item and starts the delivery.'},
     {id:'npc_a_description', label:'Personality',         type:'text',   placeholder:'e.g. Anxious merchant',     required:false},
-    {id:'use_ai_dialogue',   label:'AI-Written Dialogue', type:'toggle', default:'yes', required:false, help:'Yes: the AI rewrites every NPC’s lines in their own personality (slower, needs an API key). No: use the generic templated dialogue (instant). Applies to all NPCs in this delivery; ignored for any NPC with no Personality.'},
     {id:'npc_a_creature_type',label:'NPC Creature Type',  type:'select', options:_CT, default:'Human (31)',       required:false},
     {id:'npc_a_setup_model', label:'NPC 3D Model',        type:'model3d', ctypeField:'npc_a_creature_type',       required:false},
   {type:'endsection'},
@@ -13101,8 +12988,6 @@ function renderBatchKT(){
       +'<div><div style="'+LBL+'">Reward XP</div>'+pill('use_reward_xp')+'</div>'
       +(useXp?'<div><div style="'+LBL+'">XP Award Type</div><select onchange="_batchKTSharedSet(\'xp_type\',this.value,true)" style="'+INP+'">'+optSel(['AwardXP','AwardNoShareXP','AwardLevelProportionalXP'], s.xp_type)+'</select></div>':'<div></div>')
       +'<div><div style="'+LBL+'">Reward Luminance</div>'+pill('use_reward_lum')+'</div>'
-      +'<div></div>'
-      +'<div title="Yes: the AI rewrites each NPC giver&#39;s lines in their Personality (slower, needs an API key). No: generic templated dialogue (instant). Item givers are unaffected."><div style="'+LBL+'">AI-Written Dialogue</div>'+pill('use_ai_dialogue')+'</div>'
       +'<div></div>'
     +'</div>'
     +'<div style="display:flex;align-items:center;gap:8px;margin-top:10px">'
