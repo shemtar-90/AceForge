@@ -376,16 +376,16 @@ table.bp tr:hover td{background:rgba(200,184,152,.12)}
 
 <!-- MODE TABS -->
 <div class="mode-tabs">
-  <button class="mode-tab active" onclick="switchMode('manual',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/06003781.png" onerror="this.style.display='none'">WeenieForge</button>
-  <button class="mode-tab" onclick="switchMode('ai',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/0600314F.png" onerror="this.style.display='none'">QuestForge</button>
-  <button class="mode-tab" onclick="switchMode('gear',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/06003029.png" onerror="this.style.display='none'">GearForge</button>
-  <button class="mode-tab" onclick="switchMode('town',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/0600106B.png" onerror="this.style.display='none'">Town Network</button>
+  <button class="mode-tab active" onclick="switchMode('manual',this)"><img src="tab_icons/06003781.png" onerror="this.style.display='none'">WeenieForge</button>
+  <button class="mode-tab" onclick="switchMode('ai',this)"><img src="tab_icons/0600314F.png" onerror="this.style.display='none'">QuestForge</button>
+  <button class="mode-tab" onclick="switchMode('gear',this)"><img src="tab_icons/06003029.png" onerror="this.style.display='none'">GearForge</button>
+  <button class="mode-tab" onclick="switchMode('town',this)"><img src="tab_icons/0600106B.png" onerror="this.style.display='none'">Town Network</button>
   <!-- WorldForge ships hidden while in development; worldApplyVisibility()
        reveals it when config worldforge_enabled is true (Ctrl+Alt+W). -->
-  <button id="worldTabBtn" class="mode-tab" style="display:none" onclick="switchMode('world',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/060011F8.png" onerror="this.style.display='none'">WorldForge</button>
+  <button id="worldTabBtn" class="mode-tab" style="display:none" onclick="switchMode('world',this)"><img src="tab_icons/060011F8.png" onerror="this.style.display='none'">WorldForge</button>
   <!-- ModForge ships hidden while in development; mfApplyVisibility() reveals it
        when config modforge_enabled is true (Ctrl+Alt+M). -->
-  <button id="modforgeTabBtn" class="mode-tab" style="display:none" onclick="switchMode('modforge',this)"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/06001F1F.png" onerror="this.style.display='none'">ModForge</button>
+  <button id="modforgeTabBtn" class="mode-tab" style="display:none" onclick="switchMode('modforge',this)"><img src="tab_icons/06001F1F.png" onerror="this.style.display='none'">ModForge</button>
 </div>
 
 
@@ -506,7 +506,7 @@ table.bp tr:hover td{background:rgba(200,184,152,.12)}
     <div style="max-width:1100px;margin:0 auto">
       <div style="display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:10px;border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:6px">
         <div>
-          <div style="font-family:var(--ui-font);font-size:14px;font-weight:700;letter-spacing:.12em;color:var(--crimson);display:flex;align-items:center;gap:8px"><img src="https://raw.githubusercontent.com/shemtar-90/aceforge-icons/main/icons/0600106B.png" style="width:22px;height:22px;object-fit:contain;image-rendering:pixelated" onerror="this.style.display='none'">TOWN NETWORK</div>
+          <div style="font-family:var(--ui-font);font-size:14px;font-weight:700;letter-spacing:.12em;color:var(--crimson);display:flex;align-items:center;gap:8px"><img src="tab_icons/0600106B.png" style="width:22px;height:22px;object-fit:contain;image-rendering:pixelated" onerror="this.style.display='none'">TOWN NETWORK</div>
           <div style="font-family:var(--ui-font);font-style:italic;font-size:11px;color:var(--ink-faint);margin-top:3px">Tools, plugins, editors, and resources contributed by the Asheron's Call community. All links open in your browser.</div>
         </div>
         <input type="text" id="townSearch" placeholder="&#x1F50D; Filter tools, authors, tags…" oninput="townRender()" style="width:260px;box-sizing:border-box">
