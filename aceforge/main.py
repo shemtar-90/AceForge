@@ -82,16 +82,34 @@ def get_index_html() -> Path:
     )
 
 
-def _clear_webview_http_cache():
-    """Delete WebView2's persistent HTTP/code caches before the engine starts.
+def _app_version() -> str:
+    """Best-effort running version (mirrors AppAPI.get_version), used only to
+    decide when the WebView2 cache must be invalidated. '' if unknown."""
+    try:
+        if hasattr(sys, "_MEIPASS"):
+            ver_file = Path(sys.executable).parent / "VERSION.txt"
+        else:
+            ver_file = Path(__file__).parent.parent / "VERSION.txt"
+        if ver_file.exists():
+            first = ver_file.read_text(encoding="utf-8").splitlines()[0]
+            token = first.strip().split()[-1].lstrip("vV")
+            if token and all(c.isdigit() or c == "." for c in token):
+                return token
+    except Exception:
+        pass
+    return ""
 
-    With private_mode=False the Edge engine keeps a disk cache under
-    %APPDATA%\\pywebview\\EBWebView\\Default that survives app restarts, so UI
-    changes to index.html/JS could keep rendering from stale cache. Removing
-    just the cache folders (never 'Local Storage', which holds user prefs)
-    guarantees a fresh load. Safe no-op if the folders don't exist or are held
-    open by another instance.
-    """
+
+def _is_dev_mode() -> bool:
+    """Dev mode = running from source (not a PyInstaller bundle), or forced with
+    ACEFORGE_DEV=1. In dev the UI files change between launches, so the cache is
+    always cleared to avoid serving stale markup."""
+    return (not hasattr(sys, "_MEIPASS")) or os.environ.get("ACEFORGE_DEV") == "1"
+
+
+def _clear_webview_http_cache():
+    """Delete WebView2's HTTP/code/GPU caches (never 'Local Storage', which holds
+    user prefs). Safe no-op if the folders are absent or held open."""
     import shutil
     profile = Path(os.environ.get("APPDATA", "")) / "pywebview" / "EBWebView" / "Default"
     for sub in ("Cache", "Code Cache", "GPUCache"):
@@ -101,18 +119,49 @@ def _clear_webview_http_cache():
             pass
 
 
+def _cache_bust_needed() -> bool:
+    """Decide whether to invalidate the WebView2 cache this launch.
+
+    The previous code cleared the cache AND disabled HTTP caching on *every*
+    launch, forcing the Edge engine to re-fetch and re-compile the ~2 MB inlined
+    UI from scratch every run — a cold start every time. That was a dev-time
+    guard against stale UI, but it shipped into releases and made the installed
+    app feel slow.
+
+    Now we only invalidate when it matters:
+      - dev mode: always (source files change between launches);
+      - installed: only when the app version changed since the last launch
+        (i.e. right after an update), so a new release's UI is never served
+        stale. Same-version relaunches keep the cache for a fast warm start.
+    """
+    if _is_dev_mode():
+        return True
+    try:
+        from aceforge.config import get_config_path
+        marker = get_config_path().parent / "ui_cache_version.txt"
+        current = _app_version()
+        previous = marker.read_text(encoding="utf-8").strip() if marker.exists() else ""
+        if (not marker.exists()) or (current and current != previous):
+            marker.write_text(current, encoding="utf-8")
+            return True
+        return False
+    except Exception:
+        # If we can't decide, fall back to the safe (slower) behaviour of
+        # clearing, so the user is never stuck on stale UI.
+        return True
+
+
 def main():
-    _clear_webview_http_cache()
-    # Belt-and-suspenders against stale UI: the folder-delete above can silently
-    # no-op if a prior ACEForge/WebView2 process still holds the cache open, in
-    # which case the Edge engine keeps serving an OLD index.html/JS from disk
-    # cache and edits never appear. Telling the engine to skip its HTTP/disk
-    # cache entirely guarantees the freshest files load every launch.
-    _prev_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
-    if "--disable-http-cache" not in _prev_args:
-        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-            (_prev_args + " ").lstrip() + "--disable-http-cache --disk-cache-size=1"
-        ).strip()
+    # Only invalidate the WebView2 cache when it actually matters (dev, or a
+    # version change). On ordinary warm launches we leave caching on so the big
+    # inlined UI loads from cache instead of being rebuilt — the key startup win.
+    if _cache_bust_needed():
+        _clear_webview_http_cache()
+        _prev_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
+        if "--disable-http-cache" not in _prev_args:
+            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+                (_prev_args + " ").lstrip() + "--disable-http-cache --disk-cache-size=1"
+            ).strip()
     try:
         import webview
     except ImportError:
