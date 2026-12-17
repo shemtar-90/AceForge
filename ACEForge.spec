@@ -29,6 +29,20 @@ if web_dir.exists():
             dest_dir = str(Path('aceforge/web') / rel_parent) if str(rel_parent) != '.' else 'aceforge/web'
             web_datas.append((str(f), dest_dir))
 
+# ── ModForge runtime ─────────────────────────────────────────────────────────
+# The pre-compiled ACE mod DLLs (one per ACE flavor) and the server-property
+# catalog. These are read from disk at emit time, so they must ship with the
+# binary — without them ModForge can detect a server but cannot build anything.
+modforge_dir = Path('aceforge/modforge')
+modforge_datas = []
+if modforge_dir.exists():
+    for f in modforge_dir.rglob('*'):
+        if f.is_file() and f.suffix.lower() in ('.dll', '.json'):
+            rel_parent = f.parent.relative_to(modforge_dir)
+            dest_dir = (str(Path('aceforge/modforge') / rel_parent)
+                        if str(rel_parent) != '.' else 'aceforge/modforge')
+            modforge_datas.append((str(f), dest_dir))
+
 # ── App icon ──────────────────────────────────────────────────────────────────
 icon_datas = []
 icon_file = Path('AF_Icon.ico')
@@ -37,6 +51,7 @@ if icon_file.exists():
 
 print(f"[spec] Bundling {len(web_datas)} web file(s): {[d[0] for d in web_datas]}")
 print(f"[spec] Bundling {len(ref_datas)} reference file(s)")
+print(f"[spec] Bundling {len(modforge_datas)} ModForge runtime file(s)")
 
 # Collect all submodules and data for packages that use dynamic imports
 from PyInstaller.utils.hooks import collect_all, collect_submodules
@@ -49,7 +64,7 @@ a = Analysis(
     ['aceforge/main.py'],
     pathex=['.'],
     binaries=openai_binaries + anthropic_binaries + httpx_binaries + httpcore_binaries,
-    datas=ref_datas + web_datas + icon_datas + openai_datas + anthropic_datas + httpx_datas + httpcore_datas,
+    datas=ref_datas + web_datas + modforge_datas + icon_datas + openai_datas + anthropic_datas + httpx_datas + httpcore_datas,
     hiddenimports=[
         'anthropic',
         'openai',

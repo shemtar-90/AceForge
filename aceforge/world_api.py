@@ -23,8 +23,9 @@ from .landblock import (
     LandblockFile, LandblockError, make_obj_cell_id, quaternion_to_heading,
 )
 from .landblock_dat import (
-    LandblockDatError, Landblock, build_dungeon_mesh, build_room_mesh,
-    build_terrain_mesh, group_cells_by_frame, landblock_exists,
+    LandblockDatError, Landblock, build_dungeon_mesh, build_interior_mesh,
+    build_room_mesh, build_scenery_mesh, build_terrain_mesh,
+    clear_scenery_cache, group_cells_by_frame, landblock_exists,
     parse_environment, read_envcells, read_landblock, resolve_cell_candidates,
     ENVCELL_HEIGHT, LANDBLOCK_SIZE,
 )
@@ -65,6 +66,9 @@ def close_dats() -> None:
             except Exception:
                 pass
         _dat_cache.clear()
+    # Scenery colours and geometry are keyed by DAT id alone, so a different
+    # DAT set would otherwise be drawn with the previous one's models.
+    clear_scenery_cache()
 
 
 # ── landblock ids ────────────────────────────────────────────────────────────
@@ -276,15 +280,22 @@ def guess_sql_dir(hints: List[str]) -> str:
 
 # ── landblock loading ────────────────────────────────────────────────────────
 
-def _environment_geometry(portal_db, envcells) -> Dict[int, object]:
-    """{environment_id: CellGeometry} for every environment a landblock uses."""
-    geoms: Dict[int, object] = {}
+def _environment_geometry(portal_db, envcells) -> Dict[int, dict]:
+    """
+    ``{environment_id: {cell_struct_key: CellGeometry}}`` for every environment
+    a landblock uses.
+
+    Keeps *all* of each environment's room shapes. Collapsing to one — which
+    this did until the cell_structure field was honoured — gave every cell in a
+    multi-shape environment the same wrong geometry.
+    """
+    geoms: Dict[int, dict] = {}
     for c in envcells:
         if c.environment_id in geoms:
             continue
         parsed = parse_environment(portal_db, c.environment_id)
         if parsed:
-            geoms[c.environment_id] = next(iter(parsed.values()))
+            geoms[c.environment_id] = parsed
     return geoms
 
 
@@ -332,6 +343,11 @@ def load_landblock(cell_dat: str, portal_dat: str, sql_dir: str,
                         with_objects=with_objects)
     mesh = build_terrain_mesh(lb)
 
+    # Buildings and props, in the same landblock-local metres as the terrain, so
+    # the town sits on the surface you place onto rather than in a separate view.
+    scenery = (build_scenery_mesh(_dat(portal_dat), lb)
+               if with_objects else None)
+
     # Interior cells. Indoor instances are positioned in this same frame space
     # (verified: median offset 0.000 from the owning cell's frame), so they can
     # be drawn directly with no per-cell transform.
@@ -342,6 +358,13 @@ def load_landblock(cell_dat: str, portal_dat: str, sql_dir: str,
     if not dungeon.triangle_count:
         dungeon = build_dungeon_mesh(envcells)
     cell_by_id = {c.cell: c for c in envcells}
+
+    # Textured, furnished interiors. Same surface-grouped shape as `scenery`
+    # and the same coordinate space, so the viewer draws them with one path and
+    # can show a town's insides without leaving the terrain view.
+    interior = build_interior_mesh(_dat(portal_dat), envcells, geoms) \
+        if with_objects else None
+    textures: Dict[str, dict] = {}
 
     instances: List[dict] = []
     file_exists = False
@@ -379,6 +402,16 @@ def load_landblock(cell_dat: str, portal_dat: str, sql_dir: str,
              "w": o.angles_w, "qx": o.angles_x, "qy": o.angles_y, "qz": o.angles_z}
             for o in lb.static_objects
         ],
+        "buildings": [
+            {"modelId": f"0x{b.model_id:08X}", "x": b.x, "y": b.y, "z": b.z,
+             "portals": b.num_portals}
+            for b in lb.buildings
+        ],
+        # One shared texture table for both meshes — see SceneryMesh.to_base64.
+        "scenery": scenery.to_base64(textures) if scenery else None,
+        "interior": interior.to_base64(textures) if interior else None,
+        "textures": textures,
+        "furnitureCount": interior.object_count if interior else 0,
         "numCells": lb.num_cells,
         "hasObjects": lb.has_objects,
         "instances": instances,

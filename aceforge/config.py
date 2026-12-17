@@ -58,6 +58,20 @@ DEFAULT_CONFIG = {
     # that's cut for unrelated fixes. Unlock in-app with Ctrl+Alt+W, or set this
     # to true by hand in config.json.
     "worldforge_enabled": False,
+    # ModForge (Harmony mod builder) is still in development, so the tab is
+    # hidden unless this is true. Unlock in-app with Ctrl+Alt+M, or set this by
+    # hand in config.json. Mirrors worldforge_enabled above.
+    "modforge_enabled": False,
+    # Remembered ModForge state: the detected ACE server folder, where emitted
+    # mods are written (defaults to Downloads), and the in-progress config.
+    "modforge_server_dir": "",
+    "modforge_output_dir": "",
+    "modforge_settings": None,
+    # Remembered mod name and the chosen server type. Flavor is normally
+    # auto-detected, but the user can override it for forks we detect as
+    # one flavor but which behave like another.
+    "modforge_mod_name": "",
+    "modforge_flavor": "",
 }
 
 

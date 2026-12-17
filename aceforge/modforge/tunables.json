@@ -1,0 +1,682 @@
+{
+ "bool": {
+  "account_login_boots_in_use": {
+   "default": "true",
+   "desc": "if FALSE, oldest connection to account is not booted when new connection occurs"
+  },
+  "advanced_combat_pets": {
+   "default": "false",
+   "desc": "(non-retail function) If enabled, Combat Pets can cast spells"
+  },
+  "advocate_fane_auto_bestow": {
+   "default": "false",
+   "desc": "If enabled, Advocate Fane will automatically bestow new advocates to advocate_fane_auto_bestow_level"
+  },
+  "aetheria_heal_color": {
+   "default": "false",
+   "desc": "If enabled, changes the aetheria healing over time messages from the default retail red color to gre"
+  },
+  "allow_combat_mode_crafting": {
+   "default": "false",
+   "desc": "If enabled, allows players to do crafting (recipes) from all stances. Forces players to NonCombat fi"
+  },
+  "allow_door_hold": {
+   "default": "true",
+   "desc": "enables retail behavior where standing on a door while it is closing keeps the door as ethereal unti"
+  },
+  "allow_fast_chug": {
+   "default": "true",
+   "desc": "enables retail behavior where a player can consume food and drink faster than normal by breaking ani"
+  },
+  "allow_jump_loot": {
+   "default": "true",
+   "desc": "enables retail behavior where a player can quickly loot items while jumping, bypassing the 'crouch d"
+  },
+  "allow_negative_dispel_resist": {
+   "default": "true",
+   "desc": "enables retail behavior where #-# negative dispels can be resisted"
+  },
+  "allow_negative_rating_curve": {
+   "default": "true",
+   "desc": "enables retail behavior where negative DRR from void dots didn't switch to the reverse rating formul"
+  },
+  "allow_pkl_bump": {
+   "default": "true",
+   "desc": "enables retail behavior where /pkl checks for entry collisions, bumping the player position over if "
+  },
+  "allow_summoning_killtask_multicredit": {
+   "default": "true",
+   "desc": "enables retail behavior where a summoner can get multiple killtask credits from a monster"
+  },
+  "assess_creature_mod": {
+   "default": "false",
+   "desc": "(non-retail function) If enabled, re-enables former skill formula, when assess creature skill is not"
+  },
+  "attribute_augmentation_safety_cap": {
+   "default": "true",
+   "desc": "if TRUE players are not able to use attribute augmentations if the innate value of the target attrib"
+  },
+  "chat_disable_general": {
+   "default": "false",
+   "desc": "disable general global chat channel"
+  },
+  "chat_disable_lfg": {
+   "default": "false",
+   "desc": "disable lfg global chat channel"
+  },
+  "chat_disable_olthoi": {
+   "default": "false",
+   "desc": "disable olthoi global chat channel"
+  },
+  "chat_disable_roleplay": {
+   "default": "false",
+   "desc": "disable roleplay global chat channel"
+  },
+  "chat_disable_trade": {
+   "default": "false",
+   "desc": "disable trade global chat channel"
+  },
+  "chat_echo_only": {
+   "default": "false",
+   "desc": "global chat returns to sender only"
+  },
+  "chat_echo_reject": {
+   "default": "false",
+   "desc": "global chat returns to sender on reject"
+  },
+  "chat_inform_reject": {
+   "default": "true",
+   "desc": "global chat informs sender on reason for reject"
+  },
+  "chat_log_abuse": {
+   "default": "false",
+   "desc": "log abuse chat"
+  },
+  "chat_log_admin": {
+   "default": "false",
+   "desc": "log admin chat"
+  },
+  "chat_log_advocate": {
+   "default": "false",
+   "desc": "log advocate chat"
+  },
+  "chat_log_allegiance": {
+   "default": "false",
+   "desc": "log allegiance chat"
+  },
+  "chat_log_audit": {
+   "default": "true",
+   "desc": "log audit chat"
+  },
+  "chat_log_debug": {
+   "default": "false",
+   "desc": "log debug chat"
+  },
+  "chat_log_fellow": {
+   "default": "false",
+   "desc": "log fellow chat"
+  },
+  "chat_log_general": {
+   "default": "false",
+   "desc": "log general chat"
+  },
+  "chat_log_global": {
+   "default": "false",
+   "desc": "log global broadcasts"
+  },
+  "chat_log_help": {
+   "default": "false",
+   "desc": "log help chat"
+  },
+  "chat_log_lfg": {
+   "default": "false",
+   "desc": "log LFG chat"
+  },
+  "chat_log_olthoi": {
+   "default": "false",
+   "desc": "log olthoi chat"
+  },
+  "chat_log_qa": {
+   "default": "false",
+   "desc": "log QA chat"
+  },
+  "chat_log_roleplay": {
+   "default": "false",
+   "desc": "log roleplay chat"
+  },
+  "chat_log_sentinel": {
+   "default": "false",
+   "desc": "log sentinel chat"
+  },
+  "chat_log_society": {
+   "default": "false",
+   "desc": "log society chat"
+  },
+  "chat_log_trade": {
+   "default": "false",
+   "desc": "log trade chat"
+  },
+  "chat_log_townchans": {
+   "default": "false",
+   "desc": "log advocate town chat"
+  },
+  "chat_requires_account_15days": {
+   "default": "false",
+   "desc": "global chat privileges requires accounts to be 15 days or older"
+  },
+  "chess_enabled": {
+   "default": "true",
+   "desc": "if FALSE then chess will be disabled"
+  },
+  "use_cloak_proc_custom_scale": {
+   "default": "false",
+   "desc": "If TRUE, the calculation for cloak procs will be based upon the values set by the server oeprator."
+  },
+  "client_movement_formula": {
+   "default": "false",
+   "desc": "If enabled, server uses DoMotion/StopMotion self-client movement methods instead of apply_raw_moveme"
+  },
+  "container_opener_name": {
+   "default": "false",
+   "desc": "If enabled, when a player tries to open a container that is already in use by someone else, replaces"
+  },
+  "corpse_decay_tick_logging": {
+   "default": "false",
+   "desc": "If ENABLED then player corpse ticks will be logged"
+  },
+  "corpse_destroy_pyreals": {
+   "default": "true",
+   "desc": "If FALSE then pyreals will not be completely destroyed on player death"
+  },
+  "craft_exact_msg": {
+   "default": "false",
+   "desc": "If TRUE, and player has crafting chance of success dialog enabled, shows them an additional message "
+  },
+  "creature_name_check": {
+   "default": "true",
+   "desc": "if enabled, creature names in world database restricts player names during character creation"
+  },
+  "creatures_drop_createlist_wield": {
+   "default": "false",
+   "desc": "If FALSE then Wielded items in CreateList will not drop. Retail defaulted to TRUE but there are curr"
+  },
+  "fastbuff": {
+   "default": "true",
+   "desc": "If TRUE, enables the fast buffing trick from retail."
+  },
+  "fellow_busy_no_recruit": {
+   "default": "true",
+   "desc": "if FALSE, fellows can be recruited while they are busy, different from retail"
+  },
+  "fellow_kt_killer": {
+   "default": "true",
+   "desc": "if FALSE, fellowship kill tasks will share with the fellowship, even if the killer doesn't have the "
+  },
+  "fellow_kt_landblock": {
+   "default": "false",
+   "desc": "if TRUE, fellowship kill tasks will share with landblock range (192 distance radius, or entire dunge"
+  },
+  "fellow_quest_bonus": {
+   "default": "false",
+   "desc": "if TRUE, applies EvenShare formula to fellowship quest reward XP (300% max bonus, defaults to false "
+  },
+  "fix_chest_missing_inventory_window": {
+   "default": "false",
+   "desc": "Very non-standard fix. This fixes an acclient bug where unlocking a chest, and then quickly opening "
+  },
+  "gateway_ties_summonable": {
+   "default": "true",
+   "desc": "if disabled, players cannot summon ties from gateways. defaults to enabled, as in retail"
+  },
+  "gearknight_core_plating": {
+   "default": "true",
+   "desc": "if disabled, Gear Knight players are not required to use core plating devices for armor and clothing"
+  },
+  "house_15day_account": {
+   "default": "true",
+   "desc": "if disabled, houses can be purchased with accounts created less than 15 days old"
+  },
+  "house_30day_cooldown": {
+   "default": "true",
+   "desc": "if disabled, houses can be purchased without waiting 30 days between each purchase"
+  },
+  "house_hook_limit": {
+   "default": "true",
+   "desc": "if disabled, house hook limits are ignored"
+  },
+  "house_hookgroup_limit": {
+   "default": "true",
+   "desc": "if disabled, house hook group limits are ignored"
+  },
+  "house_per_char": {
+   "default": "false",
+   "desc": "if TRUE, allows 1 house per char instead of 1 house per account"
+  },
+  "house_purchase_requirements": {
+   "default": "true",
+   "desc": "if disabled, requirements to purchase/rent house are not checked"
+  },
+  "house_rent_enabled": {
+   "default": "true",
+   "desc": "If FALSE then rent is not required"
+  },
+  "iou_trades": {
+   "default": "false",
+   "desc": "(non-retail function) If enabled, IOUs can be traded for objects that are missing in DB but added/re"
+  },
+  "item_dispel": {
+   "default": "false",
+   "desc": "if enabled, allows players to dispel items. defaults to end of retail, where item dispels could only"
+  },
+  "lifestone_broadcast_death": {
+   "default": "true",
+   "desc": "if true, player deaths are additionally broadcast to other players standing near the destination lif"
+  },
+  "loot_quality_mod": {
+   "default": "true",
+   "desc": "if FALSE then the loot quality modifier of a Death Treasure profile does not affect loot generation"
+  },
+  "npc_hairstyle_fullrange": {
+   "default": "false",
+   "desc": "if TRUE, allows generated creatures to use full range of hairstyles. Retail only allowed first nine "
+  },
+  "offline_xp_passup_limit": {
+   "default": "true",
+   "desc": "if FALSE, allows unlimited xp to passup to offline characters in allegiances"
+  },
+  "olthoi_play_disabled": {
+   "default": "false",
+   "desc": "if false, allows players to create and play as olthoi characters"
+  },
+  "override_encounter_spawn_rates": {
+   "default": "false",
+   "desc": "if enabled, landblock encounter spawns are overidden by double properties below."
+  },
+  "permit_corpse_all": {
+   "default": "false",
+   "desc": "If TRUE, /permit grants permittees access to all corpses of the permitter. Defaults to FALSE as per "
+  },
+  "persist_movement": {
+   "default": "false",
+   "desc": "If TRUE, persists autonomous movements such as turns and sidesteps through non-autonomous server act"
+  },
+  "pet_stow_replace": {
+   "default": "false",
+   "desc": "pet stowing for different pet devices becomes a stow and replace. defaults to retail value of false"
+  },
+  "player_config_command": {
+   "default": "false",
+   "desc": "If enabled, players can use /config to change their settings via text commands"
+  },
+  "player_receive_immediate_save": {
+   "default": "false",
+   "desc": "if enabled, when the player receives items from an NPC, they will be saved immediately"
+  },
+  "pk_server": {
+   "default": "false",
+   "desc": "set this to TRUE for darktide servers"
+  },
+  "pk_server_safe_training_academy": {
+   "default": "false",
+   "desc": "set this to TRUE to disable pk fighting in training academy and time to exit starter town safely"
+  },
+  "pkl_server": {
+   "default": "false",
+   "desc": "set this to TRUE for pink servers"
+  },
+  "quest_info_enabled": {
+   "default": "false",
+   "desc": "toggles the /myquests player command"
+  },
+  "rares_real_time": {
+   "default": "true",
+   "desc": "allow for second chance roll based on an rng seeded timestamp for a rare on rare eligible kills that"
+  },
+  "rares_real_time_v2": {
+   "default": "false",
+   "desc": "chances for a rare to be generated on rare eligible kills are modified by the last time one was foun"
+  },
+  "runrate_add_hooks": {
+   "default": "false",
+   "desc": "if TRUE, adds some runrate hooks that were missing from retail (exhaustion done, raise skill/attribu"
+  },
+  "reportbug_enabled": {
+   "default": "false",
+   "desc": "toggles the /reportbug player command"
+  },
+  "require_spell_comps": {
+   "default": "true",
+   "desc": "if FALSE, spell components are no longer required to be in inventory to cast spells. defaults to ena"
+  },
+  "safe_spell_comps": {
+   "default": "false",
+   "desc": "if TRUE, disables spell component burning for everyone"
+  },
+  "salvage_handle_overages": {
+   "default": "false",
+   "desc": "in retail, if 2 salvage bags were combined beyond 100 structure, the overages would be lost"
+  },
+  "show_ammo_buff": {
+   "default": "false",
+   "desc": "shows active enchantments such as blood drinker on equipped missile ammo during appraisal"
+  },
+  "show_aura_buff": {
+   "default": "false",
+   "desc": "shows active aura enchantments on wielded items during appraisal"
+  },
+  "show_dat_warning": {
+   "default": "false",
+   "desc": "if TRUE, will alert player (dat_warning_msg) when client attempts to download from server and boot t"
+  },
+  "show_dot_messages": {
+   "default": "false",
+   "desc": "enabled, shows combat messages for DoT damage ticks. defaults to disabled, as in retail"
+  },
+  "show_first_login_gift": {
+   "default": "false",
+   "desc": "if TRUE, will show on first login that the player earned bonus item (Blackmoor's Favor and/or Ashero"
+  },
+  "show_mana_conv_bonus_0": {
+   "default": "true",
+   "desc": "if disabled, only shows mana conversion bonus if not zero, during appraisal of casting items"
+  },
+  "smite_uses_takedamage": {
+   "default": "false",
+   "desc": "if enabled, smite applies damage via TakeDamage"
+  },
+  "spellcast_recoil_queue": {
+   "default": "false",
+   "desc": "if true, players can queue the next spell to cast during recoil animation"
+  },
+  "spell_projectile_ethereal": {
+   "default": "false",
+   "desc": "broadcasts all spell projectiles as ethereal to clients only, and manually send stop velocity on col"
+  },
+  "suicide_instant_death": {
+   "default": "false",
+   "desc": "if enabled, @die command kills player instantly. defaults to disabled, as in retail"
+  },
+  "taboo_table": {
+   "default": "true",
+   "desc": "if enabled, taboo table restricts player names during character creation"
+  },
+  "tailoring_intermediate_uieffects": {
+   "default": "false",
+   "desc": "If true, tailoring intermediate icons retain the magical/elemental highlight of the original item"
+  },
+  "trajectory_alt_solver": {
+   "default": "false",
+   "desc": "use the alternate trajectory solver for missiles and spell projectiles"
+  },
+  "universal_masteries": {
+   "default": "true",
+   "desc": "if TRUE, matches end of retail masteries - players wielding almost any weapon get +5 DR, except if t"
+  },
+  "unlimited_sequence_gaps": {
+   "default": "false",
+   "desc": "upon startup, allows server to find all unused guids in a range instead of a set hard limit"
+  },
+  "use_generator_rotation_offset": {
+   "default": "true",
+   "desc": "enables or disables using the generator's current rotation when offseting relative positions"
+  },
+  "use_portal_max_level_requirement": {
+   "default": "true",
+   "desc": "disable this to ignore the max level restriction on portals"
+  },
+  "use_turbine_chat": {
+   "default": "true",
+   "desc": "enables or disables global chat channels (General, LFG, Roleplay, Trade, Olthoi, Society, Allegience"
+  },
+  "use_wield_requirements": {
+   "default": "true",
+   "desc": "disable this to bypass wield requirements. mostly for dev debugging"
+  },
+  "version_info_enabled": {
+   "default": "false",
+   "desc": "toggles the /aceversion player command"
+  },
+  "vendor_shop_uses_generator": {
+   "default": "false",
+   "desc": "enables or disables vendors using generator system in addition to createlist to create artificial sc"
+  },
+  "world_closed": {
+   "default": "false",
+   "desc": "enable this to startup world as a closed to players world"
+  }
+ },
+ "long": {
+  "char_delete_time": {
+   "default": "3600",
+   "desc": "the amount of time in seconds a deleted character can be restored"
+  },
+  "chat_requires_account_time_seconds": {
+   "default": "0",
+   "desc": "the amount of time in seconds an account is required to have existed for for global chat privileges"
+  },
+  "chat_requires_player_age": {
+   "default": "0",
+   "desc": "the amount of time in seconds a player is required to have played for global chat privileges"
+  },
+  "chat_requires_player_level": {
+   "default": "0",
+   "desc": "the level a player is required to have for global chat privileges"
+  },
+  "corpse_spam_limit": {
+   "default": "15",
+   "desc": "the number of corpses a player is allowed to leave on a landblock at one time"
+  },
+  "default_subscription_level": {
+   "default": "1",
+   "desc": "retail defaults to 1, 1 = standard subscription (same as 2 and 3), 4 grants ToD pre-order bonus item"
+  },
+  "fellowship_even_share_level": {
+   "default": "50",
+   "desc": "level when fellowship XP sharing is no longer restricted"
+  },
+  "mansion_min_rank": {
+   "default": "6",
+   "desc": "overrides the default allegiance rank required to own a mansion"
+  },
+  "max_chars_per_account": {
+   "default": "11",
+   "desc": "retail defaults to 11, client supports up to 20"
+  },
+  "pk_timer": {
+   "default": "20",
+   "desc": "the number of seconds where a player cannot perform certain actions (ie. teleporting) after becoming"
+  },
+  "player_save_interval": {
+   "default": "300",
+   "desc": "the number of seconds between automatic player saves"
+  },
+  "rares_max_days_between": {
+   "default": "45",
+   "desc": "for rares_real_time_v2: the maximum number of days a player can go before a rare is generated on rar"
+  },
+  "rares_max_seconds_between": {
+   "default": "5256000",
+   "desc": "for rares_real_time: the maximum number of seconds a player can go before a second chance at a rare "
+  },
+  "summoning_killtask_multicredit_cap": {
+   "default": "2",
+   "desc": "if allow_summoning_killtask_multicredit is enabled, the maximum # of killtask credits a player can r"
+  },
+  "teleport_visibility_fix": {
+   "default": "0",
+   "desc": "Fixes some possible issues with invisible players and mobs. 0 = default / disabled, 1 = players only"
+  }
+ },
+ "double": {
+  "cantrip_drop_rate": {
+   "default": "1.0",
+   "desc": "Scales the chance for cantrips to drop in each tier. Defaults to 1.0, as per end of retail"
+  },
+  "cloak_cooldown_seconds": {
+   "default": "5.0",
+   "desc": "The number of seconds between possible cloak procs."
+  },
+  "cloak_max_proc_base": {
+   "default": "0.25",
+   "desc": "The max proc chance of a cloak."
+  },
+  "cloak_max_proc_damage_percentage": {
+   "default": "0.30",
+   "desc": "The damage percentage at which cloak proc chance plateaus."
+  },
+  "cloak_min_proc": {
+   "default": "0",
+   "desc": "The minimum proc chance of a cloak."
+  },
+  "minor_cantrip_drop_rate": {
+   "default": "1.0",
+   "desc": "Scales the chance for minor cantrips to drop, relative to other cantrip levels in the tier. Defaults"
+  },
+  "major_cantrip_drop_rate": {
+   "default": "1.0",
+   "desc": "Scales the chance for major cantrips to drop, relative to other cantrip levels in the tier. Defaults"
+  },
+  "epic_cantrip_drop_rate": {
+   "default": "1.0",
+   "desc": "Scales the chance for epic cantrips to drop, relative to other cantrip levels in the tier. Defaults "
+  },
+  "legendary_cantrip_drop_rate": {
+   "default": "1.0",
+   "desc": "Scales the chance for legendary cantrips to drop, relative to other cantrip levels in the tier. Defa"
+  },
+  "advocate_fane_auto_bestow_level": {
+   "default": "1",
+   "desc": "the level that advocates are automatically bestowed by Advocate Fane if advocate_fane_auto_bestow is"
+  },
+  "aetheria_drop_rate": {
+   "default": "1.0",
+   "desc": "Modifier for Aetheria drop rate, 1 being normal"
+  },
+  "chess_ai_start_time": {
+   "default": "-1.0",
+   "desc": "the number of seconds for the chess ai to start. defaults to -1 (disabled)"
+  },
+  "encounter_delay": {
+   "default": "1800",
+   "desc": "the number of seconds a generator profile for regions is delayed from returning to free slots"
+  },
+  "encounter_regen_interval": {
+   "default": "600",
+   "desc": "the number of seconds a generator for regions at which spawns its next set of objects"
+  },
+  "fast_missile_modifier": {
+   "default": "1.2",
+   "desc": "The speed multiplier applied to fast missiles. Defaults to retail value of 1.2"
+  },
+  "ignore_magic_armor_pvp_scalar": {
+   "default": "1.0",
+   "desc": "Scales the effectiveness of IgnoreMagicArmor (ie. hollow weapons) in pvp battles. 1.0 = full effecti"
+  },
+  "ignore_magic_resist_pvp_scalar": {
+   "default": "1.0",
+   "desc": "Scales the effectiveness of IgnoreMagicResist (ie. hollow weapons) in pvp battles. 1.0 = full effect"
+  },
+  "luminance_modifier": {
+   "default": "1.0",
+   "desc": "Scales the amount of luminance received by players"
+  },
+  "melee_max_angle": {
+   "default": "0.0",
+   "desc": "for melee players, the maximum angle before a TurnTo is required. retail appeared to have required a"
+  },
+  "mob_awareness_range": {
+   "default": "1.0",
+   "desc": "Scales the distance the monsters become alerted and aggro the players"
+  },
+  "pk_new_character_grace_period": {
+   "default": "300",
+   "desc": "the number of seconds, in addition to pk_respite_timer, that a player killer is set to non-player ki"
+  },
+  "pk_respite_timer": {
+   "default": "300",
+   "desc": "the number of seconds that a player killer is set to non-player killer status after dying to another"
+  },
+  "quest_lum_modifier": {
+   "default": "1.0",
+   "desc": "Scale multiplier for amount of quest luminance received by players. Quest lum is also modified by 'l"
+  },
+  "quest_mindelta_rate": {
+   "default": "1.0",
+   "desc": "scales all quest min delta time between solves, 1 being normal"
+  },
+  "quest_xp_modifier": {
+   "default": "1.0",
+   "desc": "Scale multiplier for amount of quest XP received by players. Quest XP is also modified by 'xp_modifi"
+  },
+  "rare_drop_rate_percent": {
+   "default": "0.04",
+   "desc": "Adjust the chance of a rare to spawn as a percentage. Default is 0.04, or 1 in 2,500. Max is 100, or"
+  },
+  "spellcast_max_angle": {
+   "default": "20.0",
+   "desc": "for advanced player spell casting, the maximum angle to target release a spell projectile. retail se"
+  },
+  "trophy_drop_rate": {
+   "default": "1.0",
+   "desc": "Modifier for trophies dropped on creature death"
+  },
+  "unlocker_window": {
+   "default": "10.0",
+   "desc": "The number of seconds a player unlocking a chest has exclusive access to first opening the chest."
+  },
+  "vendor_unique_rot_time": {
+   "default": "300",
+   "desc": "the number of seconds before unique items sold to vendors disappear"
+  },
+  "vitae_penalty": {
+   "default": "0.05",
+   "desc": "the amount of vitae penalty a player gets per death"
+  },
+  "vitae_penalty_max": {
+   "default": "0.40",
+   "desc": "the maximum vitae penalty a player can have"
+  },
+  "void_pvp_modifier": {
+   "default": "0.5",
+   "desc": "Scales the amount of damage players take from Void Magic. Defaults to 0.5, as per retail. For earlie"
+  },
+  "xp_modifier": {
+   "default": "1.0",
+   "desc": "scales the amount of xp received by players"
+  }
+ },
+ "string": {
+  "content_folder": {
+   "default": "\"Content\"",
+   "desc": "for content creators to live edit weenies. defaults to Content folder found in same directory as ACE"
+  },
+  "dat_older_warning_msg": {
+   "default": "\"Your DAT files are incomplete.\\nThis server does not support dynamic DAT updating at this time.\\nPlease visit https://emulator.ac/how-to-play to download the complete DAT files.\"",
+   "desc": "Warning message displayed (if show_dat_warning is true) to player if client attempts DAT download fr"
+  },
+  "dat_newer_warning_msg": {
+   "default": "\"Your DAT files are newer than expected.\\nPlease visit https://emulator.ac/how-to-play to download the correct DAT files.\"",
+   "desc": "Warning message displayed (if show_dat_warning is true) to player if client connects to this server"
+  },
+  "popup_header": {
+   "default": "\"Welcome to Asheron's Call!\"",
+   "desc": "Welcome message displayed when you log in"
+  },
+  "popup_welcome": {
+   "default": "\"To begin your training, speak to the Society Greeter. Walk up to the Society Greeter using the 'W' key, then double-click on her to initiate a conversation.\"",
+   "desc": "Welcome message popup in training halls"
+  },
+  "popup_welcome_olthoi": {
+   "default": "\"Welcome to the Olthoi hive! Be sure to talk to the Olthoi Queen to receive the Olthoi protections granted by the energies of the hive.\"",
+   "desc": "Welcome message displayed on the first login for an Olthoi Player"
+  },
+  "popup_motd": {
+   "default": "\"\"",
+   "desc": "Popup message of the day"
+  },
+  "server_motd": {
+   "default": "\"\"",
+   "desc": "Server message of the day"
+  }
+ }
+}

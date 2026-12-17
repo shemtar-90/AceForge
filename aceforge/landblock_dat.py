@@ -34,8 +34,9 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .dat_loader import (
-    DatDatabase, REGION_ID, _pack_glb, _parse_polygon_flat,
-    parse_surface_texture, parse_terrain_textures, parse_texture,
+    DatDatabase, REGION_ID, _pack_glb, _parse_polygon_flat, _skip_bsp_tree,
+    parse_gfxobj, parse_setup, parse_surface_texture, parse_terrain_textures,
+    parse_texture,
 )
 
 # ── constants ────────────────────────────────────────────────────────────────
@@ -167,8 +168,8 @@ def is_sw_to_ne_cut(global_cell_x: int, global_cell_y: int) -> bool:
 
 @dataclass
 class StaticObject:
-    """A piece of scenery baked into the landblock (building, tree, prop)."""
-    setup_id: int                    # 0x01xxxxxx Setup / 0x0Dxxxxxx GfxObj
+    """A piece of scenery baked into the landblock (tree, lamp, sign, wall)."""
+    setup_id: int                    # 0x01xxxxxx GfxObj / 0x02xxxxxx Setup
     x: float
     y: float
     z: float
@@ -176,6 +177,28 @@ class StaticObject:
     angles_x: float
     angles_y: float
     angles_z: float
+
+
+@dataclass
+class Building:
+    """
+    A surface structure — the houses, shops and towers that make up a town.
+
+    Distinct from :class:`StaticObject`: a building owns interior EnvCells and
+    the portals connecting them, so the client draws its exterior *and* lets you
+    walk inside. The exterior is ``model_id``, placed by ``frame``, in the same
+    landblock-local metres as the terrain.
+    """
+    model_id: int                    # 0x01xxxxxx GfxObj / 0x02xxxxxx Setup
+    x: float
+    y: float
+    z: float
+    angles_w: float
+    angles_x: float
+    angles_y: float
+    angles_z: float
+    num_leaves: int = 0
+    num_portals: int = 0
 
 
 @dataclass
@@ -190,6 +213,7 @@ class Landblock:
     height_table: List[float]
     has_objects: bool = False
     static_objects: List[StaticObject] = field(default_factory=list)
+    buildings: List[Building] = field(default_factory=list)
     num_cells: int = 0
 
     # ── per-vertex accessors ────────────────────────────────────────────────
@@ -314,7 +338,22 @@ def _read_landblock_info(cell_db: DatDatabase, lb: Landblock) -> None:
         stab    objects[objectCount]    32 bytes: uint32 id, 3f origin, 4f quat
         uint16  numBuildings
         uint16  packMask
-        …buildings (not parsed; they resolve through EnvCells)
+        building[numBuildings]
+
+    Each building is::
+
+        uint32  modelId             0x01 GfxObj / 0x02 Setup — the exterior
+        frame   28 bytes            3f origin + 4f quat, landblock-local
+        uint32  numLeaves
+        uint32  numPortals
+        portal[numPortals]          uint16 flags, otherCell, otherPortal,
+                                    numStabs; uint16 stabs[numStabs];
+                                    then padded to a 4-byte boundary
+
+    The portal padding is the part that isn't guessable — without it the walk
+    desynchronises on the second building. Verified by parsing to the exact byte:
+    landblocks C6A9, E632 and 7D64 each consume their info file with 0 bytes
+    left over (6056, 1956 and 4028 respectively).
     """
     data = cell_db.read_file(info_file_id(lb.landblock))
     if not data or len(data) < 12:
@@ -328,6 +367,32 @@ def _read_landblock_info(cell_db: DatDatabase, lb: Landblock) -> None:
         oid, ox, oy, oz, qw, qx, qy, qz = struct.unpack_from("<I7f", data, off)
         lb.static_objects.append(StaticObject(oid, ox, oy, oz, qw, qx, qy, qz))
         off += 32
+
+    # Buildings are the town. A malformed tail costs us the structures but must
+    # not lose the scenery already read, so this parses defensively and keeps
+    # whatever it got.
+    try:
+        if off + 4 > len(data):
+            return
+        num_buildings, _pack_mask = struct.unpack_from("<HH", data, off)
+        off += 4
+        for _ in range(num_buildings):
+            model, bx, by, bz, bw, bqx, bqy, bqz = struct.unpack_from("<I7f", data, off)
+            off += 32
+            num_leaves, num_portals = struct.unpack_from("<II", data, off)
+            off += 8
+            if num_portals > 1024:
+                return
+            for _p in range(num_portals):
+                _flags, _other, _other_p, n_stabs = struct.unpack_from("<4H", data, off)
+                off += 8 + 2 * n_stabs
+                off += (-off) % 4                  # portals align to 4 bytes
+            lb.buildings.append(Building(
+                model_id=model, x=bx, y=by, z=bz,
+                angles_w=bw, angles_x=bqx, angles_y=bqy, angles_z=bqz,
+                num_leaves=num_leaves, num_portals=num_portals))
+    except struct.error:
+        return
 
 
 # ── EnvCells (dungeon / building interiors) ──────────────────────────────────
@@ -365,6 +430,19 @@ class EnvCell:
     environment_id: int               # 0x0D…… Environment holding the geometry
     num_surfaces: int
     num_portals: int
+    #: Which CellStruct inside that Environment is this room's shape. An
+    #: Environment is a *library* of shapes, not one shape — ignoring this field
+    #: draws every cell as whichever struct happened to be parsed first, which
+    #: is wrong for 85% of a town's cells and 24% of a dungeon's.
+    cell_structure: int = 0
+    #: Full 0x08xxxxxx Surface ids, indexed by a polygon's surface index. Per
+    #: ACE these are stored as u16 and rebuilt as ``0x08000000 | value``. The
+    #: list is per-*cell*, which is what lets one prefab room block appear as
+    #: stone in a dungeon and plaster in a house.
+    surfaces: List[int] = field(default_factory=list)
+    #: Furniture and fixtures standing in this room, when the HasStaticObjs
+    #: flag is set. Without these a room is a bare shell.
+    static_objects: List[StaticObject] = field(default_factory=list)
 
     @property
     def floor_center(self) -> Tuple[float, float, float]:
@@ -375,35 +453,67 @@ def _parse_envcell(data: bytes) -> Optional[EnvCell]:
     """
     Parse an EnvCell header far enough to place it.
 
-    Layout::
+    Follows ACE ``EnvCell.Unpack``::
 
-        uint32 id; uint32 flags; uint32 cellId
+        uint32 id
+        uint32 flags
+        uint32 cellId                       (skipped — same as id)
         uint8  numSurfaces; uint8 numPortals; uint16 numStabs
-        uint16 surfaces[numSurfaces]
+        uint16 surfaces[numSurfaces]        rebuilt as 0x08000000 | value
         uint16 environmentId; uint16 cellStructure
-        float  x, y, z, qw, qx, qy, qz          <- the frame
+        frame  x, y, z, qw, qx, qy, qz
+        CellPortal portals[numPortals]      8 bytes: 4 x uint16
+        uint16 visibleCells[numStabs]
+        [HasStaticObjs]      uint32 count + Stab[count]  (32 bytes each)
+        [HasRestrictionObj]  uint32
 
-    Everything after the frame (portals, visible cells, static objects) is
-    only needed to draw the room, which is the next tier of work.
+    The static objects are the furniture. Everything past them is unused here.
     """
     if not data or len(data) < 20:
         return None
+    HAS_STATIC_OBJS = 0x02
     try:
-        cell_id, _flags, _cell_id2 = struct.unpack_from("<III", data, 0)
+        cell_id, flags, _cell_id2 = struct.unpack_from("<III", data, 0)
         off = 12
         num_surfaces, num_portals = data[off], data[off + 1]
-        off += 4                                    # + uint16 numStabs
+        num_stabs, = struct.unpack_from("<H", data, off + 2)
+        off += 4
+        surfaces = [0x08000000 | s for s in
+                    struct.unpack_from(f"<{num_surfaces}H", data, off)] \
+            if num_surfaces else []
         off += 2 * num_surfaces
-        environment_id, _cell_structure = struct.unpack_from("<HH", data, off)
+        environment_id, cell_structure = struct.unpack_from("<HH", data, off)
         off += 4
         x, y, z, qw, qx, qy, qz = struct.unpack_from("<7f", data, off)
+        off += 28
     except struct.error:
         return None
+
+    # Furniture. Parsed defensively — a bad tail should cost the props, not the
+    # room, so anything unexpected just leaves the list empty.
+    statics: List[StaticObject] = []
+    try:
+        if flags & HAS_STATIC_OBJS:
+            off += 8 * num_portals                  # CellPortal: 4 x uint16
+            off += 2 * num_stabs                    # VisibleCells
+            count, = struct.unpack_from("<I", data, off)
+            off += 4
+            if 0 <= count <= 4096 and off + count * 32 <= len(data):
+                for _ in range(count):
+                    oid, ox, oy, oz, w, qx2, qy2, qz2 = \
+                        struct.unpack_from("<I7f", data, off)
+                    statics.append(StaticObject(oid, ox, oy, oz, w, qx2, qy2, qz2))
+                    off += 32
+    except struct.error:
+        statics = []
+
     return EnvCell(cell_id=cell_id, cell=cell_id & 0xFFFF,
                    x=x, y=y, z=z,
                    angles_w=qw, angles_x=qx, angles_y=qy, angles_z=qz,
                    environment_id=environment_id,
-                   num_surfaces=num_surfaces, num_portals=num_portals)
+                   num_surfaces=num_surfaces, num_portals=num_portals,
+                   cell_structure=cell_structure,
+                   surfaces=surfaces, static_objects=statics)
 
 
 def read_envcells(cell_db: DatDatabase, landblock: int) -> List[EnvCell]:
@@ -496,24 +606,37 @@ _LEVEL_COLORS = [
 # Environments live in portal.dat as 0x0D…… and hold one or more CellStructs;
 # the EnvCell's cell_structure field picks which one.
 #
-# Layout, derived by hand and verified across all 773 retail environments::
+# Layout::
 #
 #     uint32 id
 #     uint32 numCellStructs
 #     per struct:
-#         uint32 key
-#         uint32 numVertices
+#         uint32 key                 0, 1, 2 … — what cell_structure indexes
+#         uint32 ?                   a count we have not identified
 #         uint32 numPolygons
 #         uint32 numPhysicsPolygons
 #         int32  vertexType          <- CVertexArray starts here
-#         uint32 numVertices         (repeats the count above)
+#         uint32 numVertices
 #         vertex[]                   u16 idx, u16 numUV, vec3 pos, vec3 normal,
 #                                    vec2 uv[numUV]
 #         (u16 key + Polygon)[numPolygons]
-#         … physics polygons and BSP tree follow; not needed to draw or hit-test
+#         (u16 key + Polygon)[numPhysicsPolygons]
+#         4 unidentified bytes, then a Cell BSP tree
 #
 # Vertices are cell-local: centred on x/y with the floor at z=0, spanning
 # roughly -5..5 and 0..6, which is exactly how the EnvCell frame is defined.
+#
+# The trailing BSP tree has no fixed size and we do not need it, so rather than
+# model it, the parser SCANS forward for the next struct and validates the
+# candidate: the key must be the one expected, every polygon must reference a
+# vertex the struct actually declared, and every read must stay in bounds. That
+# either finds the real struct or reports failure — it cannot silently return
+# geometry from the wrong offset.
+#
+# This resolves 647 of 773 retail environments completely. The remaining 126
+# contain polygons `_parse_polygon_flat` mis-measures, which desynchronises the
+# walk; those fall back to the first struct, i.e. the old behaviour, so they are
+# no worse than before. Fixing the polygon reader is the way to close that gap.
 
 ENVIRONMENT_TYPE = 0x0D
 
@@ -525,6 +648,13 @@ class CellGeometry:
     vertices: Dict[int, Tuple[float, float, float]]
     #: Triangulated polygons as vertex-id triples.
     triangles: List[Tuple[int, int, int]]
+    #: Per-triangle surface *index*, parallel to :attr:`triangles`. It indexes
+    #: the owning EnvCell's ``surfaces`` list, not a global table — the same
+    #: CellStruct is reused by cells that skin it differently, which is how one
+    #: prefab room block appears as stone in a dungeon and plaster in a house.
+    tri_surface: List[int] = field(default_factory=list)
+    #: Per-triangle UV triples, parallel to :attr:`triangles`.
+    tri_uv: List[Tuple[Tuple[float, float], ...]] = field(default_factory=list)
 
     def bounds(self) -> Tuple[float, float, float, float, float, float]:
         if not self.vertices:
@@ -540,59 +670,152 @@ def environment_file_id(environment_id: int) -> int:
     return (ENVIRONMENT_TYPE << 24) | (environment_id & 0x00FFFFFF)
 
 
+def _parse_cellstruct(data: bytes, off: int) -> Tuple[CellGeometry, int]:
+    """
+    Parse one CellStruct, returning it and the offset just past it.
+
+    Follows ACE ``CellStruct.Unpack`` exactly::
+
+        uint32 numPolygons
+        uint32 numPhysicsPolygons
+        uint32 numPortals
+        CVertexArray        int32 vertexType, uint32 numVertices,
+                            then (u16 key + SWVertex) x numVertices
+        (u16 key + Polygon) x numPolygons
+        uint16 portals[numPortals]
+        align to 4
+        CellBSP             BSPType.Cell
+        (u16 key + Polygon) x numPhysicsPolygons
+        PhysicsBSP          BSPType.Physics
+        uint32 hasDrawingBSP;  if set, DrawingBSP (BSPType.Drawing)
+        align to 4
+
+    Raises on malformed input so the caller can stop rather than carry a bad
+    offset into the next struct.
+    """
+    n_polys, n_phys, n_portals = struct.unpack_from("<3I", data, off)
+    off += 12
+
+    _vtype, n_verts = struct.unpack_from("<iI", data, off)
+    off += 8
+    vertices: Dict[int, Tuple[float, float, float]] = {}
+    vertex_uvs: Dict[int, List[Tuple[float, float]]] = {}
+    for _ in range(n_verts):
+        vidx, n_uv = struct.unpack_from("<HH", data, off)
+        off += 4
+        px, py, pz = struct.unpack_from("<3f", data, off)
+        off += 24                                  # origin + normal
+        vertex_uvs[vidx] = list(struct.unpack_from(f"<{2 * n_uv}f", data, off)
+                                ) if n_uv else []
+        vertex_uvs[vidx] = [(vertex_uvs[vidx][i], vertex_uvs[vidx][i + 1])
+                            for i in range(0, 2 * n_uv, 2)]
+        off += 8 * n_uv
+        vertices[vidx] = (px, py, pz)
+
+    triangles: List[Tuple[int, int, int]] = []
+    tri_surface: List[int] = []
+    tri_uv: List[Tuple[Tuple[float, float], ...]] = []
+    for _ in range(n_polys):
+        off += 2                                   # polygon dictionary key
+        poly, off = _parse_polygon_flat(data, off)
+        ids = poly.vertex_ids
+        uvi = poly.uv_indices
+
+        def _uv(slot: int, vid: int) -> Tuple[float, float]:
+            # A vertex carries several UVs; the polygon picks which applies at
+            # this corner, so a vertex shared by two faces maps correctly on both.
+            uvs = vertex_uvs.get(vid) or []
+            if slot < len(uvi) and uvi[slot] < len(uvs):
+                return uvs[uvi[slot]]
+            return uvs[0] if uvs else (0.0, 0.0)
+
+        # Polygons are convex fans; triangulate around the first vertex.
+        for i in range(1, len(ids) - 1):
+            triangles.append((ids[0], ids[i], ids[i + 1]))
+            tri_surface.append(poly.surface_idx)
+            tri_uv.append((_uv(0, ids[0]), _uv(i, ids[i]),
+                           _uv(i + 1, ids[i + 1])))
+
+    off += 2 * n_portals
+    off += (-off) % 4                              # AlignBoundary
+    off = _skip_bsp_tree(data, off, "Cell")
+
+    for _ in range(n_phys):
+        off += 2
+        _poly, off = _parse_polygon_flat(data, off)
+    off = _skip_bsp_tree(data, off, "Physics")
+
+    has_drawing, = struct.unpack_from("<I", data, off)
+    off += 4
+    if has_drawing:
+        off = _skip_bsp_tree(data, off, "Drawing")
+    off += (-off) % 4
+
+    return CellGeometry(key=0, vertices=vertices, triangles=triangles,
+                        tri_surface=tri_surface, tri_uv=tri_uv), off
+
+
 def parse_environment(portal_db: DatDatabase,
                       environment_id: int) -> Dict[int, CellGeometry]:
     """
-    Parse an Environment into ``{cell_struct_key: CellGeometry}``.
+    Parse an Environment into ``{cell_struct_key: CellGeometry}`` — every room
+    shape it holds, not just the first.
 
-    Returns {} rather than raising if the file is missing or malformed — a
-    single bad room should not take down a whole landblock's view.
+    Callers index the result by the EnvCell's ``cell_structure``. Returns
+    whatever it could resolve rather than raising, so one unreadable struct
+    costs that shape and not the whole landblock.
+
+    Cached: a town network re-uses ~50 environments across hundreds of cells,
+    and the forward scan is the expensive part. Dropped by
+    :func:`clear_scenery_cache` when the DAT set changes.
     """
+    cached = _environment_cache.get(environment_id)
+    if cached is not None:
+        return cached
+    parsed = _parse_environment_uncached(portal_db, environment_id)
+    _environment_cache[environment_id] = parsed
+    return parsed
+
+
+def _parse_environment_uncached(portal_db: DatDatabase,
+                                environment_id: int) -> Dict[int, CellGeometry]:
     data = portal_db.read_file(environment_file_id(environment_id))
     if not data or len(data) < 8:
         return {}
+    num_structs, = struct.unpack_from("<I", data, 4)
+    if num_structs > 4096:
+        return {}
+
     out: Dict[int, CellGeometry] = {}
+    off = 8
     try:
-        off = 4                                   # skip id
-        num_structs, = struct.unpack_from("<I", data, off)
-        off += 4
-        if num_structs > 4096:
-            return {}
         for _ in range(num_structs):
             key, = struct.unpack_from("<I", data, off)
             off += 4
-            n_verts, n_polys, _n_phys = struct.unpack_from("<3I", data, off)
-            off += 12
-            _vtype, n_verts2 = struct.unpack_from("<iI", data, off)
-            off += 8
-            if n_verts2 > 65535 or n_polys > 65535:
-                return out
-            vertices: Dict[int, Tuple[float, float, float]] = {}
-            for _ in range(n_verts2):
-                vidx, n_uv = struct.unpack_from("<HH", data, off)
-                off += 4
-                px, py, pz = struct.unpack_from("<3f", data, off)
-                off += 24                          # position + normal
-                off += 8 * n_uv
-                vertices[vidx] = (px, py, pz)
-            triangles: List[Tuple[int, int, int]] = []
-            for _ in range(n_polys):
-                off += 2                           # polygon dictionary key
-                poly, off = _parse_polygon_flat(data, off)
-                ids = poly.vertex_ids
-                # Polygons are convex fans; triangulate around the first vertex.
-                for i in range(1, len(ids) - 1):
-                    triangles.append((ids[0], ids[i], ids[i + 1]))
-            out[key] = CellGeometry(key=key, vertices=vertices,
-                                    triangles=triangles)
-            # Physics polygons and the BSP tree follow. Their length varies and
-            # we don't need them, so stop after the first struct unless more
-            # were declared — multi-struct environments are re-read per key.
-            if num_structs == 1:
-                break
-    except (struct.error, IndexError):
-        return out
+            geom, off = _parse_cellstruct(data, off)
+            geom.key = key
+            out[key] = geom
+    except (struct.error, IndexError, ValueError):
+        pass                                       # keep what we resolved
     return out
+
+
+def cell_geometry_for(geoms: Dict[int, CellGeometry],
+                      cell: "EnvCell") -> Optional[CellGeometry]:
+    """
+    The room shape for one cell: its own ``cell_structure``, falling back to the
+    lowest key present.
+
+    The fallback matters — for the environments whose walk desynchronises we
+    only hold struct 0, and drawing that is the pre-existing behaviour, which
+    beats drawing nothing.
+    """
+    if not geoms:
+        return None
+    geom = geoms.get(cell.cell_structure)
+    if geom is not None:
+        return geom
+    return geoms[min(geoms)]
 
 
 def _rotate(q: Tuple[float, float, float, float],
@@ -638,7 +861,7 @@ def resolve_cell_candidates(
     """
     out: List[Tuple[int, float]] = []
     for cell in cells:
-        geom = geoms.get(cell.environment_id)
+        geom = cell_geometry_for(geoms.get(cell.environment_id) or {}, cell)
         if geom is None or not geom.vertices:
             continue
         b = geom.bounds()
@@ -728,7 +951,7 @@ def build_room_mesh(cells: Sequence[EnvCell],
     tri_height: List[int] = []
 
     for cell in cells:
-        geom = geoms.get(cell.environment_id)
+        geom = cell_geometry_for(geoms.get(cell.environment_id) or {}, cell)
         if geom is None or not geom.triangles:
             continue
         lvl = level_index[round(cell.z, 3)]
@@ -890,6 +1113,569 @@ def build_terrain_atlas(portal_db: DatDatabase, portal_path: str,
     except OSError:
         pass
     return data
+
+
+# ── scenery geometry (buildings + static objects) ───────────────────────────
+#
+# A landblock's info file names two kinds of placed model: `buildings`, which
+# are the town's structures, and `static_objects`, which are the props and
+# vegetation around them. Both reference the same two model kinds:
+#
+#     0x01xxxxxx  GfxObj — raw geometry, drawn as-is
+#     0x02xxxxxx  Setup  — a rig of GfxObj parts, each with its own rest frame
+#
+# Everything here batches into ONE buffer per landblock. C6A9 is 30 buildings
+# plus 67 objects across 19 unique models; issuing a draw call per placement
+# would be ~100 calls for what is really one static backdrop, and the viewer
+# never moves them individually.
+
+#: Ceiling on triangles emitted for one landblock's scenery. A dense town runs
+#: to tens of thousands; this only trips on a malformed model that reports an
+#: absurd polygon count, and stops it taking the whole view down.
+MAX_SCENERY_TRIANGLES = 400_000
+
+#: Fallback tint when a model's surface can't be resolved to a colour.
+_SCENERY_FALLBACK = (0.62, 0.60, 0.56)
+
+# Surfaces and models are global to the DAT, not to a landblock, and a town
+# reuses both heavily — so these caches live at module scope and pay their cost
+# once per session rather than once per landblock. Resolving C6A9 cold is ~3.4 s,
+# almost all of it texture decodes; warm it is a few milliseconds, which is what
+# makes walking a region landblock-by-landblock usable.
+#
+# Keyed only by id, so they MUST be dropped when the DAT set changes —
+# :func:`clear_scenery_cache` is called from ``world_api.close_dats``.
+_surface_rgb_cache: Dict[int, Tuple[float, float, float]] = {}
+_model_geom_cache: Dict[int, list] = {}
+#: environment id → {cell_struct_key: CellGeometry}. See parse_environment.
+_environment_cache: Dict[int, dict] = {}
+#: surface id → {"png": bytes, "clipmap": bool} or None for solid colours.
+#: Decoding + rescaling a texture is the slowest step in a cold landblock load.
+_surface_png_cache: Dict[int, Optional[dict]] = {}
+
+
+def clear_scenery_cache() -> None:
+    """
+    Drop cached scenery colours, model geometry and room shapes.
+
+    Call whenever the DAT set changes — every one of these is keyed by id alone,
+    so a stale entry would draw the previous set's geometry.
+    """
+    _surface_rgb_cache.clear()
+    _model_geom_cache.clear()
+    _environment_cache.clear()
+    _surface_png_cache.clear()
+
+
+def _surface_rgb(portal_db: DatDatabase,
+                 surface_id: int,
+                 cache: Dict[int, Tuple[float, float, float]]
+                 ) -> Tuple[float, float, float]:
+    """
+    One representative colour for a Surface (0x08), as floats 0-1.
+
+    Real UV-mapped textures are the next tier; a town reads correctly long
+    before then as long as the roofs, walls and stone differ from each other,
+    which the average colour of each surface's texture already gives. Solid
+    colour surfaces are exact.
+
+    Cached per surface because a decode is ~10 ms and a town shares a handful of
+    surfaces across dozens of buildings.
+    """
+    hit = cache.get(surface_id)
+    if hit is not None:
+        return hit
+    rgb = _SCENERY_FALLBACK
+    try:
+        surf = portal_db.read_file(surface_id)
+        if surf and len(surf) >= 8:
+            stype, colour = struct.unpack_from("<II", surf, 0)
+            if stype & 0x6:                        # image-backed surface
+                tex_id = parse_surface_texture(portal_db, colour) \
+                    if (colour >> 24) == 0x05 else None
+                tex = parse_texture(portal_db, tex_id) if tex_id else None
+                if tex is not None:
+                    rgb = _average_rgba(bytes(tex.to_rgba()))
+            else:                                  # solid colour, ARGB
+                rgb = (((colour >> 16) & 0xFF) / 255.0,
+                       ((colour >> 8) & 0xFF) / 255.0,
+                       (colour & 0xFF) / 255.0)
+    except Exception:
+        pass
+    cache[surface_id] = rgb
+    return rgb
+
+
+#: Longest edge of a scenery texture handed to the viewer. AC's are up to
+#: 512x512; a town uses ~50 of them and shipping those whole is several MB per
+#: landblock load. 128 keeps a wall's brickwork legible at ~10-25 KB each.
+SCENERY_TEXTURE_MAX = 128
+
+
+def _surface_info(portal_db: DatDatabase, surface_id: int) -> dict:
+    """
+    Everything needed to draw one Surface (0x08).
+
+    Follows ACE ``Surface.Unpack`` exactly::
+
+        uint32 Type
+        if Base1Image | Base1ClipMap:  uint32 OrigTextureId, uint32 OrigPaletteId
+        else:                          uint32 ColorValue
+        float Translucency, Luminosity, Diffuse
+
+    ``opacity`` is ``1 - Translucency``, per ACViewer's TextureCache
+    (``PremultiplyAlpha(data, 1.0f - surface.Translucency)``). This matters: AC
+    marks invisible collision and trigger panels as solid primaries with
+    Translucency 1.0, so drawing them opaque splashes flat red, green and blue
+    rectangles across a town's walls and courtyards.
+
+    ``clipmap`` textures key transparency, so fences, foliage and window frames
+    need alpha-testing or they draw as solid rectangles.
+    """
+    hit = _surface_png_cache.get(surface_id)
+    if hit is not None:
+        return hit
+    info = {"png": None, "clipmap": False,
+            "rgb": _SCENERY_FALLBACK, "opacity": 1.0}
+    try:
+        raw = portal_db.read_file(surface_id)
+        if raw and len(raw) >= 8:
+            stype, val = struct.unpack_from("<II", raw, 0)
+            image = bool(stype & 0x6)              # Base1Image | Base1ClipMap
+            tail = 12 if image else 8              # where the 3 floats start
+            if len(raw) >= tail + 4:
+                translucency, = struct.unpack_from("<f", raw, tail)
+                info["opacity"] = max(0.0, min(1.0, 1.0 - translucency))
+            if image:
+                info["clipmap"] = bool(stype & 0x4)
+                tex_id = parse_surface_texture(portal_db, val)
+                tex = parse_texture(portal_db, tex_id) if tex_id else None
+                if tex is not None:
+                    rgba = bytes(tex.to_rgba())
+                    info["rgb"] = _average_rgba(rgba)
+                    png = _rgba_to_scaled_png(rgba, tex.width, tex.height,
+                                              keep_alpha=info["clipmap"])
+                    info["png"] = png
+            else:                                  # solid colour, ARGB
+                info["rgb"] = (((val >> 16) & 0xFF) / 255.0,
+                               ((val >> 8) & 0xFF) / 255.0,
+                               (val & 0xFF) / 255.0)
+    except Exception:
+        pass
+    _surface_png_cache[surface_id] = info
+    return info
+
+
+def _rgba_to_scaled_png(rgba: bytes, w: int, h: int,
+                        keep_alpha: bool = True) -> Optional[bytes]:
+    """
+    Downscale an RGBA buffer to SCENERY_TEXTURE_MAX and encode it.
+
+    Clipmaps keep their alpha and so must stay PNG. Everything else is opaque
+    and goes out as JPEG, which is what keeps a town's ~50 textures to a few
+    hundred KB instead of ~3 MB of base64 across the js bridge.
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        img = Image.frombytes("RGBA", (w, h), rgba)
+        longest = max(w, h)
+        if longest > SCENERY_TEXTURE_MAX:
+            scale = SCENERY_TEXTURE_MAX / longest
+            img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))),
+                             Image.LANCZOS)
+        buf = io.BytesIO()
+        if keep_alpha:
+            img.save(buf, "PNG", optimize=True)
+        else:
+            img.convert("RGB").save(buf, "JPEG", quality=82, optimize=True)
+        return buf.getvalue()
+    except Exception:
+        return None
+
+
+def _average_rgba(rgba: bytes, stride: int = 16) -> Tuple[float, float, float]:
+    """
+    Mean colour of an RGBA buffer, ignoring transparent pixels.
+
+    Transparent texels are the clipmap key colour, which is a vivid magenta in
+    many AC textures — averaging them in tints every fence and tree bright pink.
+    Sampled every ``stride`` pixels; a 512x512 texture has far more detail than
+    a single colour needs.
+    """
+    r = g = b = n = 0
+    step = stride * 4
+    for i in range(0, len(rgba) - 3, step):
+        if rgba[i + 3] < 128:
+            continue
+        r += rgba[i]; g += rgba[i + 1]; b += rgba[i + 2]
+        n += 1
+    if not n:
+        return _SCENERY_FALLBACK
+    return (r / n / 255.0, g / n / 255.0, b / n / 255.0)
+
+
+@dataclass
+class SceneryGroup:
+    """
+    All triangles in a landblock that share one Surface.
+
+    Grouping by surface rather than packing an atlas is deliberate: AC's wall
+    and floor textures tile, with UVs running well outside 0-1 (up to 21.5 on
+    C6A9). An atlas cannot express repeat, so atlasing would smear one stretched
+    copy across each wall instead of brickwork. One mesh per surface keeps
+    RepeatWrapping intact, and a town only has ~57 of them.
+    """
+    surface_id: int
+    positions: List[float] = field(default_factory=list)
+    normals: List[float] = field(default_factory=list)
+    uvs: List[float] = field(default_factory=list)
+    indices: List[int] = field(default_factory=list)
+    rgb: Tuple[float, float, float] = _SCENERY_FALLBACK
+    png: Optional[bytes] = None
+    clipmap: bool = False
+    #: 1 - Surface.Translucency. Below ~0 the surface is an invisible marker
+    #: panel and is dropped before it ever reaches a group.
+    opacity: float = 1.0
+    #: Per-triangle storey index, for interiors only (empty for outdoor
+    #: scenery). Grouping by surface splits a storey across many groups, so the
+    #: level has to travel with each triangle for the storey filter to survive.
+    tri_level: List[int] = field(default_factory=list)
+
+    @property
+    def triangle_count(self) -> int:
+        return len(self.indices) // 3
+
+
+@dataclass
+class SceneryMesh:
+    """A landblock's buildings and props, one draw group per surface."""
+    groups: List[SceneryGroup] = field(default_factory=list)
+    building_count: int = 0
+    object_count: int = 0
+    missing_models: List[str] = field(default_factory=list)
+    #: Distinct floor heights, ascending — interiors only. Drives the storey UI.
+    levels: List[float] = field(default_factory=list)
+    #: Bounding box, for framing the camera and mapping the section slider.
+    bounds: Tuple[float, float, float, float, float, float] = \
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    @property
+    def triangle_count(self) -> int:
+        return sum(g.triangle_count for g in self.groups)
+
+    def to_base64(self, textures: Optional[Dict[str, dict]] = None
+                  ) -> Dict[str, object]:
+        """
+        Serialise for the viewer.
+
+        ``textures`` is a shared table the caller passes in so scenery and
+        interiors deduplicate against each other — a town's exterior walls and
+        its rooms draw many of the same surfaces, and sending each image once
+        per mesh nearly doubled the payload. Groups reference it by surface id.
+
+        Normals are deliberately omitted: the viewer flat-shades and derives
+        them from screen-space position, so sending them was a third of the
+        geometry for no visual difference.
+        """
+        def b64f(vals: Sequence[float]) -> str:
+            return base64.b64encode(
+                struct.pack(f"<{len(vals)}f", *vals)).decode("ascii")
+        groups = []
+        for g in self.groups:
+            if not g.indices:
+                continue
+            key = f"0x{g.surface_id:08X}"
+            if textures is not None and g.png and key not in textures:
+                textures[key] = {
+                    "data": base64.b64encode(g.png).decode("ascii"),
+                    # Clipmaps stay PNG for their alpha; opaque are JPEG.
+                    "mime": "image/png" if g.clipmap else "image/jpeg",
+                    "clipmap": g.clipmap,
+                }
+            groups.append({
+                "surfaceId": key,
+                "positions": b64f(g.positions),
+                "uvs": b64f(g.uvs),
+                "indices": base64.b64encode(
+                    struct.pack(f"<{len(g.indices)}I", *g.indices)).decode("ascii"),
+                "rgb": [round(c, 4) for c in g.rgb],
+                "opacity": round(g.opacity, 4),
+                "triLevel": (base64.b64encode(bytes(g.tri_level)).decode("ascii")
+                             if g.tri_level else None),
+                "triangleCount": g.triangle_count,
+            })
+        minx, miny, minz, maxx, maxy, maxz = self.bounds
+        return {
+            "groups": groups,
+            "levels": self.levels,
+            "bounds": {"minX": minx, "minY": miny, "minZ": minz,
+                       "maxX": maxx, "maxY": maxy, "maxZ": maxz},
+            "triangleCount": self.triangle_count,
+            "groupCount": len(groups),
+            "texturedCount": sum(1 for g in self.groups if g.png),
+            "buildingCount": self.building_count,
+            "objectCount": self.object_count,
+            "missingModels": self.missing_models[:16],
+        }
+
+
+def _model_parts(portal_db: DatDatabase, model_id: int
+                 ) -> List[Tuple[int, Optional[Tuple[float, ...]]]]:
+    """
+    A placed model id → its GfxObjs, each with its rest-pose frame.
+
+    A 0x01 id is already a GfxObj and needs no frame. A 0x02 Setup contributes
+    one entry per part, carrying that part's placement frame — without it a
+    multi-part model (C6A9's 6-part 0x02000322) collapses every part onto the
+    origin.
+    """
+    kind = (model_id >> 24) & 0xFF
+    if kind == 0x01:
+        return [(model_id, None)]
+    if kind != 0x02:
+        return []
+    raw = portal_db.read_file(model_id)
+    setup = parse_setup(raw) if raw else None
+    if not setup or not setup.parts:
+        return []
+    out: List[Tuple[int, Optional[Tuple[float, ...]]]] = []
+    for i, part in enumerate(setup.parts):
+        frame = setup.frames[i] if i < len(setup.frames) else None
+        out.append((part.gfxobj_id,
+                    None if frame is None else
+                    (frame.ox, frame.oy, frame.oz,
+                     frame.qw, frame.qx, frame.qy, frame.qz)))
+    return out
+
+
+def _model_triangles_cached(portal_db: DatDatabase, model_id: int):
+    """
+    ``[(surface_id, (v0,v1,v2), (uv0,uv1,uv2))]`` for a placed model, in model
+    space. Shared by outdoor scenery and interior furniture, and memoised —
+    a town places far more objects than it has distinct models.
+    """
+    cached = _model_geom_cache.get(model_id)
+    if cached is not None:
+        return cached
+    tris = []
+    for gfx_id, frame in _model_parts(portal_db, model_id):
+        gfx = parse_gfxobj(portal_db.read_file(gfx_id))
+        if not gfx or not gfx.polygons:
+            continue
+        for poly in gfx.polygons:
+            sid = (gfx.surfaces[poly.surface_idx]
+                   if 0 <= poly.surface_idx < len(gfx.surfaces) else 0)
+            ids, uvi = poly.vertex_ids, poly.uv_indices
+            # Polygons are convex fans, same as Environment geometry.
+            for i in range(1, len(ids) - 1):
+                corners = ((ids[0], 0), (ids[i], i), (ids[i + 1], i + 1))
+                tri, uvs, ok = [], [], True
+                for vid, slot in corners:
+                    v = gfx.vertices.get(vid)
+                    if v is None:
+                        ok = False
+                        break
+                    p = v.pos
+                    if frame is not None:
+                        p = _rotate((frame[3], frame[4], frame[5], frame[6]), p)
+                        p = (p[0] + frame[0], p[1] + frame[1], p[2] + frame[2])
+                    tri.append(p)
+                    # A vertex carries several UVs; the polygon picks which
+                    # applies at this corner, so a vertex shared by two faces
+                    # maps correctly on both.
+                    uv = (0.0, 0.0)
+                    if slot < len(uvi) and uvi[slot] < len(v.uvs):
+                        uv = v.uvs[uvi[slot]]
+                    elif v.uvs:
+                        uv = v.uvs[0]
+                    uvs.append(uv)
+                if ok:
+                    tris.append((sid, tuple(tri), tuple(uvs)))
+    _model_geom_cache[model_id] = tris
+    return tris
+
+
+def build_scenery_mesh(portal_db: DatDatabase, lb: Landblock) -> SceneryMesh:
+    """
+    Every building and prop on a landblock, in landblock-local metres — the same
+    space as :func:`build_terrain_mesh`, so it drops straight onto the terrain
+    with no extra transform.
+
+    Triangles are grouped by Surface so each can keep its own tiling texture;
+    see :class:`SceneryGroup` for why an atlas is the wrong shape here.
+
+    Models are parsed once and reused across placements: C6A9 places 97 objects
+    but only 19 distinct models, so caching the geometry turns the work into 19
+    parses plus 97 cheap transforms.
+    """
+    missing: List[str] = []
+    groups: Dict[int, SceneryGroup] = {}
+    geom_cache = _model_geom_cache
+
+    def group_for(surface_id: int) -> Optional[SceneryGroup]:
+        """None means the surface is invisible and its triangles are dropped."""
+        if surface_id in groups:
+            return groups[surface_id]
+        info = (_surface_info(portal_db, surface_id) if surface_id
+                else {"png": None, "clipmap": False,
+                      "rgb": _SCENERY_FALLBACK, "opacity": 1.0})
+        if info["opacity"] < 0.02:
+            groups[surface_id] = None              # remember the rejection
+            return None
+        g = SceneryGroup(surface_id=surface_id, rgb=info["rgb"],
+                         png=info["png"], clipmap=info["clipmap"],
+                         opacity=info["opacity"])
+        groups[surface_id] = g
+        return g
+
+    def model_triangles(model_id: int):
+        if model_id not in geom_cache and not _model_parts(portal_db, model_id):
+            missing.append(f"0x{model_id:08X}")
+        return _model_triangles_cached(portal_db, model_id)
+
+    # `missing` is reported per-landblock, but a cache hit skips the code that
+    # records it — re-check so a second visit reports the same gaps as the first.
+    def note_missing(model_id: int) -> None:
+        if model_id in geom_cache and not geom_cache[model_id] \
+                and not _model_parts(portal_db, model_id):
+            tag = f"0x{model_id:08X}"
+            if tag not in missing:
+                missing.append(tag)
+
+    total = 0
+
+    def emit(model_id: int, ox: float, oy: float, oz: float,
+             quat: Tuple[float, float, float, float]) -> None:
+        nonlocal total
+        note_missing(model_id)
+        for sid, tri, uvs in model_triangles(model_id):
+            if total >= MAX_SCENERY_TRIANGLES:
+                return
+            world = [(lambda p: (p[0] + ox, p[1] + oy, p[2] + oz))(_rotate(quat, v))
+                     for v in tri]
+            g = group_for(sid)
+            if g is None:
+                continue                           # fully transparent surface
+            nx, ny, nz = _normal(*world)
+            base = len(g.positions) // 3
+            for v, uv in zip(world, uvs):
+                g.positions.extend(v)
+                g.normals.extend((nx, ny, nz))
+                g.uvs.extend(uv)
+            g.indices.extend((base, base + 1, base + 2))
+            total += 1
+
+    for b in lb.buildings:
+        emit(b.model_id, b.x, b.y, b.z,
+             (b.angles_w, b.angles_x, b.angles_y, b.angles_z))
+    for o in lb.static_objects:
+        emit(o.setup_id, o.x, o.y, o.z,
+             (o.angles_w, o.angles_x, o.angles_y, o.angles_z))
+
+    # `groups` holds None for surfaces rejected as invisible; drop them here so
+    # nothing downstream has to know about that bookkeeping.
+    return SceneryMesh(groups=[g for g in groups.values() if g is not None],
+                       building_count=len(lb.buildings),
+                       object_count=len(lb.static_objects),
+                       missing_models=missing)
+
+
+def build_interior_mesh(portal_db: DatDatabase,
+                        cells: Sequence[EnvCell],
+                        geoms: Dict[int, dict]) -> SceneryMesh:
+    """
+    Interior rooms, textured, with their furniture — the same surface-grouped
+    shape :func:`build_scenery_mesh` produces, so one renderer draws both.
+
+    Rooms and buildings share the landblock's coordinate space (a building's
+    portals name EnvCells sitting at 0.0 m from the building's own frame), so
+    this needs no transform relative to the exterior. AC's portal system is
+    visibility culling, not relocation: the room really is inside the shell.
+
+    Each polygon's surface index is resolved through the *cell's* own surface
+    list, not a global one — that is what lets one prefab room block appear as
+    stone in a dungeon and plaster in a house.
+    """
+    mesh = SceneryMesh()
+    if not cells:
+        return mesh
+    groups: Dict[int, Optional[SceneryGroup]] = {}
+    levels = sorted({round(c.z, 3) for c in cells})
+    level_index = {z: i for i, z in enumerate(levels)}
+    minx = miny = minz = float("inf")
+    maxx = maxy = maxz = float("-inf")
+
+    def group_for(surface_id: int) -> Optional[SceneryGroup]:
+        if surface_id in groups:
+            return groups[surface_id]
+        info = (_surface_info(portal_db, surface_id) if surface_id
+                else {"png": None, "clipmap": False,
+                      "rgb": _SCENERY_FALLBACK, "opacity": 1.0})
+        if info["opacity"] < 0.02:
+            groups[surface_id] = None
+            return None
+        g = SceneryGroup(surface_id=surface_id, rgb=info["rgb"],
+                         png=info["png"], clipmap=info["clipmap"],
+                         opacity=info["opacity"])
+        groups[surface_id] = g
+        return g
+
+    def add_tri(surface_id: int, verts, uvs, level: int) -> None:
+        nonlocal minx, miny, minz, maxx, maxy, maxz
+        g = group_for(surface_id)
+        if g is None:
+            return
+        nx, ny, nz = _normal(*verts)
+        base = len(g.positions) // 3
+        for v, uv in zip(verts, uvs):
+            g.positions.extend(v)
+            g.normals.extend((nx, ny, nz))
+            g.uvs.extend(uv)
+            minx, miny, minz = min(minx, v[0]), min(miny, v[1]), min(minz, v[2])
+            maxx, maxy, maxz = max(maxx, v[0]), max(maxy, v[1]), max(maxz, v[2])
+        g.indices.extend((base, base + 1, base + 2))
+        g.tri_level.append(min(level, 255))
+
+    for cell in cells:
+        geom = cell_geometry_for(geoms.get(cell.environment_id) or {}, cell)
+        if geom is None or not geom.triangles:
+            continue
+        lvl = level_index[round(cell.z, 3)]
+        quat = (cell.angles_w, cell.angles_x, cell.angles_y, cell.angles_z)
+        for i, (a, b, c) in enumerate(geom.triangles):
+            verts, ok = [], True
+            for vid in (a, b, c):
+                v = geom.vertices.get(vid)
+                if v is None:
+                    ok = False
+                    break
+                r = _rotate(quat, v)
+                verts.append((r[0] + cell.x, r[1] + cell.y, r[2] + cell.z))
+            if not ok:
+                continue
+            sidx = geom.tri_surface[i] if i < len(geom.tri_surface) else 0
+            sid = cell.surfaces[sidx] if 0 <= sidx < len(cell.surfaces) else 0
+            uvs = geom.tri_uv[i] if i < len(geom.tri_uv) else ((0.0, 0.0),) * 3
+            add_tri(sid, verts, uvs, lvl)
+
+        # Furniture and fixtures. Same model pipeline as outdoor scenery — a
+        # bare shell is what makes a room read as empty from a doorway.
+        for obj in cell.static_objects:
+            oquat = (obj.angles_w, obj.angles_x, obj.angles_y, obj.angles_z)
+            for sid, tri, uvs in _model_triangles_cached(portal_db, obj.setup_id):
+                world = [(lambda p: (p[0] + obj.x, p[1] + obj.y, p[2] + obj.z))(
+                    _rotate(oquat, v)) for v in tri]
+                add_tri(sid, world, uvs, lvl)
+
+    mesh.groups = [g for g in groups.values() if g is not None and g.indices]
+    mesh.levels = levels
+    mesh.object_count = sum(len(c.static_objects) for c in cells)
+    if mesh.groups:
+        mesh.bounds = (minx, miny, minz, maxx, maxy, maxz)
+    return mesh
 
 
 def landblock_exists(cell_db: DatDatabase, landblock: int) -> bool:

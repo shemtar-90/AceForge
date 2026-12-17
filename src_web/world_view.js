@@ -15,12 +15,21 @@
 var WV = {
   ready:false, gl:null, scene:null, camera:null, renderer:null, raycaster:null,
   terrain:null, markers:[], ghost:null, ghostOn:false,
-  // 'terrain' shows the outdoor surface; 'dungeon' shows interior cell floors.
-  // They are different coordinate spaces, so only one is ever in the scene.
+  // Buildings + props, batched into one mesh. Toggleable because a dense town
+  // hides the ground you are placing onto.
+  scenery:null, sceneryOn:true,
+  // 'terrain' shows the outdoor surface; 'dungeon' isolates the interiors.
+  // Both are the SAME coordinate space — a building's portals name EnvCells at
+  // 0.0 m from the building's own frame, because AC's portals are visibility
+  // culling, not relocation. The split is a UI choice, not a spatial one.
   view:'terrain', floors:null, edgeLines:null, cells:[],
-  // Interior visibility. Rooms are closed shells, so seeing in means dropping
-  // ceilings and/or isolating a storey. -1 = all levels.
-  level:-1, cutaway:0.6, roomIndex:null, triLevel:null, triKind:null, triHeight:null,
+  // Interior visibility. -1 = all storeys.
+  level:-1,
+  // Section plane: one horizontal cut at an absolute world Z, hiding everything
+  // above it. A real GPU clip, so it cuts *through* geometry — you see a wall's
+  // cut face rather than the wall vanishing whole, which is what makes a
+  // section readable from above.
+  clipPlane:null, sectionZ:null,
   atlasTex:null, atlasPending:false, terrainGain:1.9,
   landblock:null, data:null, weenies:[], selectedWcid:null, selectedName:'',
   heading:0, status:'', busy:false,
@@ -121,6 +130,9 @@ function worldBuildScene(host){
   WV.renderer = new THREE.WebGLRenderer({antialias:true});
   WV.renderer.setPixelRatio(Math.min(window.devicePixelRatio||1, 2));
   WV.renderer.setSize(w,h);
+  // Needed for the section plane — a true horizontal cut through the interior
+  // at one world Z, which is how you look down into a multi-storey network.
+  WV.renderer.localClippingEnabled = true;
   host.appendChild(WV.renderer.domElement);
 
   WV.scene.add(new THREE.AmbientLight(0xffffff, 0.62));
@@ -534,77 +546,185 @@ function worldBuildTerrain(mesh){
   WV.scene.add(WV.terrain);
 }
 
+/* ── scenery (buildings + props) ─────────────────────────────────────────── */
+
+function worldClearScenery(){
+  if(!WV.scenery) return;
+  WV.scene.remove(WV.scenery);
+  WV.scenery.traverse(function(o){
+    if(o.geometry) o.geometry.dispose();
+    if(o.material){
+      if(o.material.map) o.material.map.dispose();
+      o.material.dispose();
+    }
+  });
+  WV.scenery = null;
+}
+
+/**
+ * The landblock's buildings and props — one child mesh per Surface.
+ *
+ * Split by surface rather than atlased because AC's textures tile: UVs run
+ * past 1 (up to 21.5 on C6A9), which only RepeatWrapping on a dedicated
+ * texture can express. ~57 draw calls for a town is nothing.
+ *
+ * Shares the terrain's coordinate space, so it needs no transform — and it is
+ * deliberately NOT a raycast target: clicking a rooftop should still place on
+ * the ground beneath it, which is what worldPickTarget already does by only
+ * ever testing the terrain.
+ */
+/**
+ * Turn a surface-grouped mesh (scenery or interior) into a THREE.Group.
+ *
+ * Textures come from the shared per-landblock table rather than the group, so
+ * a surface used by both a building's outside and its rooms is uploaded once.
+ * Each group keeps its own texture and RepeatWrapping, which is the whole
+ * reason the backend splits by surface instead of atlasing.
+ */
+function worldBuildGroups(meshData, textures){
+  var root = new THREE.Group();
+  if(!meshData || !meshData.groups) return root;
+
+  meshData.groups.forEach(function(grp){
+    var g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(worldB64(grp.positions, Float32Array), 3));
+    if(grp.uvs) g.setAttribute('uv', new THREE.BufferAttribute(worldB64(grp.uvs, Float32Array), 2));
+    var idx = worldB64(grp.indices, Uint32Array);
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.computeBoundingSphere();
+
+    // flatShading derives normals from screen-space position, so the backend
+    // does not send a normal buffer at all. Double-sided because AC's shells
+    // are open surfaces — culling punches holes in walls seen from inside.
+    var mat = new THREE.MeshLambertMaterial({
+      side:THREE.DoubleSide, flatShading:true
+    });
+    var tinfo = textures ? textures[grp.surfaceId] : null;
+    if(tinfo){
+      var img = new Image();
+      var tex = new THREE.Texture(img);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.flipY = false;                       // AC's V axis is inverted
+      img.onload = function(){ tex.needsUpdate = true; worldRender(); };
+      img.src = 'data:'+(tinfo.mime||'image/png')+';base64,'+tinfo.data;
+      mat.map = tex;
+      if(tinfo.clipmap){
+        // Clipmaps key transparency; without alpha-testing every fence and
+        // window frame draws as a solid rectangle.
+        mat.transparent = true;
+        mat.alphaTest = 0.5;
+      }
+    } else if(grp.rgb){
+      mat.color = new THREE.Color(grp.rgb[0], grp.rgb[1], grp.rgb[2]);
+    }
+    // Surface.Translucency as alpha. Fully invisible surfaces never reach the
+    // client; these are the partial ones — glass, shadow panels.
+    if(grp.opacity != null && grp.opacity < 0.99){
+      mat.transparent = true;
+      mat.opacity = grp.opacity;
+      mat.depthWrite = false;      // else a pane hides what is behind it
+    }
+    var m = new THREE.Mesh(g, mat);
+    // Kept for the storey filter, which rewrites the index in place.
+    m.userData.fullIndex = idx;
+    m.userData.triLevel = grp.triLevel ? new Uint8Array(worldB64Bytes(grp.triLevel)) : null;
+    root.add(m);
+  });
+  return root;
+}
+
+function worldBuildScenery(s, textures){
+  worldClearScenery();
+  if(!s || !s.triangleCount) return;
+  WV.scenery = worldBuildGroups(s, textures);
+  WV.scenery.visible = (WV.view === 'terrain') && WV.sceneryOn;
+  WV.scene.add(WV.scenery);
+}
+
+function worldToggleScenery(){
+  WV.sceneryOn = !WV.sceneryOn;
+  if(WV.scenery) WV.scenery.visible = (WV.view === 'terrain') && WV.sceneryOn;
+  var b = document.getElementById('world-scenery-btn');
+  if(b){
+    b.style.background = WV.sceneryOn ? 'var(--crimson)' : 'none';
+    b.style.color      = WV.sceneryOn ? '#fff' : 'var(--ink-dim)';
+  }
+  worldRender();
+}
+
 /* ── dungeon (interior cells) ────────────────────────────────────────────── */
 
 function worldClearDungeon(){
   [WV.floors, WV.edgeLines].forEach(function(o){
     if(!o) return;
-    WV.scene.remove(o); o.geometry.dispose(); o.material.dispose();
+    WV.scene.remove(o);
+    o.traverse ? o.traverse(function(c){
+      if(c.geometry) c.geometry.dispose();
+      if(c.material){ if(c.material.map) c.material.map.dispose(); c.material.dispose(); }
+    }) : (o.geometry && o.geometry.dispose());
   });
   WV.floors = null; WV.edgeLines = null;
 }
 
-function worldBuildDungeon(d){
+/**
+ * Interior rooms — textured, furnished, and in the same coordinate space as
+ * the terrain and the building shells.
+ *
+ * A building's portals name EnvCells sitting 0.0 m from the building's own
+ * frame: AC's portal system is visibility culling, not relocation, so the room
+ * genuinely is inside the shell. That is why this needs no transform relative
+ * to the exterior, and why it can be shown alongside it.
+ *
+ * `frames` still comes from the old dungeon payload — it drives cell readout
+ * on click, which is unrelated to geometry.
+ */
+function worldBuildDungeon(interior, frames, textures){
   worldClearDungeon();
-  WV.cells = d.frames || [];
-  WV.hasRooms = !!d.triangleCount;          // real geometry vs box placeholders
-  if(!d.triangleCount && !d.cellCount) return;
-
-  var g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(worldB64(d.positions, Float32Array), 3));
-  g.setAttribute('normal',   new THREE.BufferAttribute(worldB64(d.normals,   Float32Array), 3));
-  g.setAttribute('color',    new THREE.BufferAttribute(worldB64(d.colors,    Float32Array), 3));
-  // Keep the full index; visibility filtering rewrites it in place rather than
-  // rebuilding vertex buffers, so toggling a storey is instant.
-  WV.roomIndex = worldB64(d.indices, Uint32Array);
-  WV.triLevel  = d.triLevel  ? new Uint8Array(worldB64Bytes(d.triLevel))  : null;
-  WV.triKind   = d.triKind   ? new Uint8Array(worldB64Bytes(d.triKind))   : null;
-  WV.triHeight = d.triHeight ? new Uint8Array(worldB64Bytes(d.triHeight)) : null;
-  g.setIndex(new THREE.BufferAttribute(WV.roomIndex.slice(), 1));
-  g.computeBoundingSphere();
-  WV.floors = new THREE.Mesh(g, new THREE.MeshLambertMaterial({
-    vertexColors:true, side:THREE.DoubleSide }));
+  WV.cells = frames || [];
+  WV.hasRooms = !!(interior && interior.triangleCount);
+  if(!WV.hasRooms) return;
+  WV.floors = worldBuildGroups(interior, textures);
   WV.scene.add(WV.floors);
   worldApplyRoomFilter();
-
-  // Box outlines exist only for the placeholder mesh — real room geometry
-  // carries its own walls, so there is nothing to imply.
-  if(d.edges && d.edges.length){
-    var eg = new THREE.BufferGeometry();
-    eg.setAttribute('position', new THREE.BufferAttribute(worldB64(d.edges, Float32Array), 3));
-    WV.edgeLines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({
-      color:0x8fa0b8, transparent:true, opacity:0.30 }));
-    WV.scene.add(WV.edgeLines);
-  }
 }
 
 var ENVCELL_H = 6.0;
 
+/** Distinct interior floor heights, ascending. Empty when there is no interior. */
+function worldLevels(){
+  return (WV.data && WV.data.interior && WV.data.interior.levels) || [];
+}
+
 /**
- * Rebuild the room index for the current storey and cutaway height.
+ * Show only the selected storey.
  *
- * The cutaway slices each cell by height rather than hiding "ceiling" triangles,
- * because a vaulted or domed roof is not horizontal and never classifies as one
- * — in retail 0007's town network only 134 of ~2,400 triangles read as flat
- * ceilings while the rest of the roof registers as wall. Slicing by height is
- * shape-agnostic and takes the upper walls with it, which is what you want when
- * looking down into a room.
+ * Grouping by surface means one storey's triangles are spread across many
+ * meshes, so each carries its own triLevel and gets its index rewritten in
+ * place against its own untouched vertex buffer — switching storeys stays
+ * instant and allocates nothing per vertex.
  *
- * Filtering rewrites the index in place against one vertex buffer, so changing
- * storey or cutaway is instant.
+ * The old per-cell height cutaway is gone; the SECTION plane replaced it, and
+ * a real clip cuts *through* geometry rather than dropping whole triangles,
+ * which is what makes a section readable.
  */
 function worldApplyRoomFilter(){
-  if(!WV.floors || !WV.roomIndex) return;
-  var src = WV.roomIndex, lv = WV.triLevel, ht = WV.triHeight;
-  var cut = Math.round(WV.cutaway * 255);
-  var out = new Uint32Array(src.length), n = 0;
-  for(var t=0; t<src.length/3; t++){
-    if(ht && WV.cutaway < 1 && ht[t] > cut) continue;
-    if(lv && WV.level>=0 && lv[t]!==WV.level) continue;
-    out[n++]=src[t*3]; out[n++]=src[t*3+1]; out[n++]=src[t*3+2];
+  if(WV.floors){
+    WV.floors.children.forEach(function(m){
+      var src = m.userData.fullIndex, lv = m.userData.triLevel;
+      if(!src) return;
+      if(!lv || WV.level < 0){
+        m.geometry.setIndex(new THREE.BufferAttribute(src, 1));
+      } else {
+        var out = new Uint32Array(src.length), n = 0;
+        for(var t=0; t<src.length/3; t++){
+          if(lv[t] !== WV.level) continue;
+          out[n++]=src[t*3]; out[n++]=src[t*3+1]; out[n++]=src[t*3+2];
+        }
+        m.geometry.setIndex(new THREE.BufferAttribute(out.slice(0,n), 1));
+      }
+      m.geometry.computeBoundingSphere();
+    });
   }
-  WV.floors.geometry.setIndex(new THREE.BufferAttribute(out.slice(0,n), 1));
-  WV.floors.geometry.computeBoundingSphere();
   if(WV.data) worldBuildMarkers(WV.data.instances);
   worldUpdateLevelButtons();
   worldRender();
@@ -618,7 +738,7 @@ function worldApplyRoomFilter(){
  * windows overlap, which double-counts every object near a boundary.
  */
 function worldInstanceStorey(inst){
-  var levels = WV.data ? (WV.data.dungeon.levels||[]) : [];
+  var levels = worldLevels();
   var best = -1;
   for(var i=0;i<levels.length;i++) if(inst.z >= levels[i] - 1.0) best = i;
   return best;
@@ -633,22 +753,70 @@ function worldInstanceVisible(inst){
 function worldSetLevel(i){
   WV.level = i;
   worldApplyRoomFilter();
-  var levels = WV.data ? (WV.data.dungeon.levels||[]) : [];
+  var levels = worldLevels();
   worldSetMsg(i<0 ? 'Showing all storeys.'
                   : 'Storey '+(i+1)+' of '+levels.length+' (z '+levels[i].toFixed(1)+').');
 }
 
-function worldSetCutaway(v){
-  WV.cutaway = Math.max(0.15, Math.min(1, parseFloat(v)||0.6));
-  worldApplyRoomFilter();
-  var lab = document.getElementById('worldCutawayVal');
-  if(lab) lab.textContent = WV.cutaway>=1 ? 'whole' : Math.round(WV.cutaway*100)+'%';
+/** The interior's world-Z range, used to map the section slider. */
+function worldDungeonZRange(){
+  var b = (WV.data && WV.data.interior) ? WV.data.interior.bounds : null;
+  if(!b) return null;
+  return {min:b.minZ, max:b.maxZ};
+}
+
+/**
+ * Cut the interior at an absolute world Z, hiding everything above it.
+ *
+ * `v` is 0..1 across the interior's own Z range; 1 means no cut. Applied as a
+ * GPU clipping plane rather than by dropping triangles, so it cuts *through*
+ * geometry — you see the inside of a wall at the cut line instead of the wall
+ * vanishing whole, which is what makes a section readable.
+ */
+function worldSetSection(v){
+  var r = worldDungeonZRange();
+  var lab = document.getElementById('worldSectionVal');
+  var f = Math.max(0, Math.min(1, parseFloat(v)));
+  if(!r){ if(lab) lab.textContent = 'n/a'; return; }
+
+  if(f >= 1){
+    WV.sectionZ = null; WV.clipPlane = null;
+    if(lab) lab.textContent = 'off';
+  } else {
+    // A little headroom above the top so the slider's last step still shows
+    // the full model before it starts cutting.
+    WV.sectionZ = r.min + (r.max - r.min + 0.5) * f;
+    if(!WV.clipPlane) WV.clipPlane = new THREE.Plane(new THREE.Vector3(0,0,-1), 0);
+    WV.clipPlane.constant = WV.sectionZ;   // keeps -z + c > 0, i.e. z < sectionZ
+    if(lab) lab.textContent = 'z ' + WV.sectionZ.toFixed(1);
+  }
+  worldApplySection();
+  worldRender();
+}
+
+/**
+ * Push the current section plane onto the interior AND the exterior.
+ *
+ * Both, because they occupy one coordinate space: slicing the roofs off a town
+ * and seeing its furnished rooms underneath only works if the same plane cuts
+ * the building shells too.
+ */
+function worldApplySection(){
+  var planes = WV.clipPlane ? [WV.clipPlane] : [];
+  [WV.floors, WV.scenery].forEach(function(root){
+    if(!root) return;
+    root.traverse(function(m){
+      if(!m.material) return;
+      m.material.clippingPlanes = planes;
+      m.material.needsUpdate = true;
+    });
+  });
 }
 
 function worldUpdateLevelButtons(){
   var host = document.getElementById('worldLevels');
   if(!host) return;
-  var levels = WV.data ? (WV.data.dungeon.levels||[]) : [];
+  var levels = worldLevels();
   if(WV.view!=='dungeon' || !levels.length || !WV.hasRooms){
     host.style.display='none'; return;
   }
@@ -665,15 +833,19 @@ function worldUpdateLevelButtons(){
   html += btn('ALL', WV.level<0, 'worldSetLevel(-1)');
   for(var i=0;i<levels.length;i++)
     html += btn(String(i+1), WV.level===i, 'worldSetLevel('+i+')', 'z '+levels[i].toFixed(1));
+  // A single horizontal cut at one world Z — the whole network sliced at the
+  // same height, which a per-room fraction could never do consistently.
+  var secVal = document.getElementById('worldSection');
   html += '<div style="display:flex;align-items:center;gap:6px;margin-top:4px">'+
     '<span style="font-family:var(--ui-font);font-size:9px;font-weight:700;'+
-    'letter-spacing:.08em;color:var(--ink-dim)">CUTAWAY</span>'+
-    '<input type="range" min="0.15" max="1" step="0.05" value="'+WV.cutaway+'" '+
-    'oninput="worldSetCutaway(this.value)" title="Hide everything above this '+
-    'fraction of each room height" style="flex:1">'+
-    '<span id="worldCutawayVal" style="font-family:JetBrains Mono,monospace;'+
+    'letter-spacing:.08em;color:var(--ink-dim)">SECTION</span>'+
+    '<input id="worldSection" type="range" min="0" max="1" step="0.02" value="'+
+    (secVal ? secVal.value : 1)+'" '+
+    'oninput="worldSetSection(this.value)" title="Slice the whole interior at '+
+    'one height and look down into it" style="flex:1">'+
+    '<span id="worldSectionVal" style="font-family:JetBrains Mono,monospace;'+
     'font-size:10px;color:var(--ink-mid);width:38px;text-align:right">'+
-    (WV.cutaway>=1?'whole':Math.round(WV.cutaway*100)+'%')+'</span></div>';
+    (WV.sectionZ==null?'off':'z '+WV.sectionZ.toFixed(1))+'</span></div>';
   host.innerHTML = html;
 }
 
@@ -705,7 +877,12 @@ function worldSetView(mode){
   WV.view = mode;
   if(WV.terrain)   WV.terrain.visible   = (mode==='terrain');
   if(WV.footprint) WV.footprint.visible = (mode==='terrain');
-  if(WV.floors)    WV.floors.visible    = (mode==='dungeon');
+  if(WV.scenery)   WV.scenery.visible   = (mode==='terrain') && WV.sceneryOn;
+  // Interiors stay in the scene in BOTH modes. They share the terrain's
+  // coordinate space and sit inside opaque shells, so in terrain view they cost
+  // nothing visually until you drop the SECTION plane — and then you are
+  // looking down into furnished rooms of the town you are placing on.
+  if(WV.floors)    WV.floors.visible    = true;
   if(WV.edgeLines) WV.edgeLines.visible = (mode==='dungeon');
   document.querySelectorAll('[data-worldview]').forEach(function(b){
     var on = b.getAttribute('data-worldview')===mode;
@@ -722,8 +899,8 @@ function worldSetView(mode){
 
 /** Point the camera at whatever the active view actually occupies. */
 function worldFrameView(){
-  if(WV.view==='dungeon' && WV.data && WV.data.dungeon.cellCount){
-    var b = WV.data.dungeon.bounds;
+  if(WV.view==='dungeon' && WV.data && WV.data.interior && WV.data.interior.triangleCount){
+    var b = WV.data.interior.bounds;
     WV.target = {x:(b.minX+b.maxX)/2, y:(b.minY+b.maxY)/2, z:(b.minZ+b.maxZ)/2};
     WV.dist = Math.max(60, Math.max(b.maxX-b.minX, b.maxY-b.minY) * 1.5);
   } else {
@@ -848,6 +1025,7 @@ function worldBrowseDat(){
     // Cached geometry belongs to the old set; drop it.
     WV.data = null; WV.landblock = null;
     worldClearDungeon();
+    worldClearScenery();
     if(document.getElementById('worldLbInput').value) worldLoad();
   }).catch(function(e){ worldSetMsg(String(e.message||e), true); });
 }
@@ -928,7 +1106,12 @@ function worldLoad(){
     if(d.error){ worldSetMsg(d.error, true); return; }
     WV.data = d; WV.landblock = d.landblockHex; WV.selectedGuid = null;
     worldBuildTerrain(d.mesh);
-    worldBuildDungeon(d.dungeon);
+    worldBuildScenery(d.scenery, d.textures);
+    worldBuildDungeon(d.interior, d.dungeon ? d.dungeon.frames : [], d.textures);
+    // Re-apply to the freshly built meshes; the slider position is per-session,
+    // but each landblock's Z range differs so the plane is recomputed from it.
+    var sec = document.getElementById('worldSection');
+    worldSetSection(sec ? sec.value : 1);
     // Open on whichever view actually holds this landblock's content — most
     // server content is interior, so defaulting to terrain would usually show
     // an empty field.
@@ -937,8 +1120,13 @@ function worldLoad(){
     if(btn) btn.style.display = d.hasDungeon ? 'flex' : 'none';
     worldSetView(wantDungeon ? 'dungeon' : 'terrain');
     worldSetMsg('0x'+d.landblockHex+' loaded — '+d.outdoorCount+' outdoor, '+
-      d.dungeonCount+' in '+d.envCellCount+' interior cells, '+
-      d.staticObjects.length+' scenery. '+
+      d.dungeonCount+' in '+d.envCellCount+' interior cells ('+
+      (d.furnitureCount||0)+' furniture), '+
+      (d.scenery ? d.scenery.buildingCount+' buildings and '+
+                   d.scenery.objectCount+' props ('+
+                   d.scenery.triangleCount.toLocaleString()+' tris, '+
+                   d.scenery.texturedCount+'/'+d.scenery.groupCount+' surfaces textured). '
+                 : d.staticObjects.length+' scenery. ')+
       (d.sqlFileExists ? d.landblockHex+'.sql exists.'
                        : d.landblockHex+'.sql will be created on first placement.'));
   }).catch(function(e){ worldSetMsg(String(e.message||e), true); });

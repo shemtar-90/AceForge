@@ -1710,20 +1710,30 @@ class GfxObj:
     polygons: List[AcPolygon]
 
 
-# BSP node type constants (4-char ASCII tags stored little-endian as uint32)
-_BSP_LEAF = 0x4641454c   # 'LEAF' as LE u32
-_BSP_PORT = 0x54524f50   # 'PORT' as LE u32
-# Interior node types — tag bytes read as little-endian u32
+# BSP node type tags — the 4 raw bytes as they sit in the file.
+#
+# The client writes each tag *reversed*: the node the source calls "LEAF" is
+# stored as b"FAEL", "BPnN" as b"NnPB", and so on. Comparing raw bytes keeps
+# that visible; the previous uint32 form silently encoded the wrong byte order
+# and so matched nothing. This went unnoticed because character and prop models
+# carry empty BSP trees — the first models with real trees are the buildings
+# that make up a town, where every tag has to match or the walk desynchronises.
+_BSP_LEAF = b"FAEL"   # "LEAF"
+_BSP_PORT = b"TROP"   # "PORT"
 _BSP_INTERIOR = {
-    0x6e6e5042,   # 'BPnn' — no children
-    0x6e495042,   # 'BPIn' — positive child only
-    0x4e497042,   # 'BpIN' — negative child only
-    0x4e6e7042,   # 'BpnN' — negative child only (alt)
-    0x4e495042,   # 'BPIN' — both children
-    0x4e6e5042,   # 'BPnN' — both children (alt)
+    b"nnPB",   # "BPnn" — no children
+    b"nIPB",   # "BPIn" — positive child only
+    b"NIpB",   # "BpIN" — negative child only
+    b"NnpB",   # "BpnN" — negative child only (alt)
+    b"NIPB",   # "BPIN" — both children
+    b"NnPB",   # "BPnN" — both children (alt)
 }
-_BSP_HAS_POS = {0x6e495042, 0x4e495042, 0x4e6e5042}   # BPIn, BPIN, BPnN
-_BSP_HAS_NEG = {0x4e497042, 0x4e6e7042, 0x4e495042, 0x4e6e5042}  # BpIN, BpnN, BPIN, BPnN
+# Child layout per ACE BSPNode.Unpack:
+#   BPnn, BPIn -> PosNode        BpIN, BpnN -> NegNode        BPIN, BPnN -> both
+# Note BPnn DOES carry a positive child despite the lowercase pair suggesting
+# otherwise; treating it as childless under-consumes and desyncs the walk.
+_BSP_HAS_POS = {b"nnPB", b"nIPB", b"NIPB", b"NnPB"}     # BPnn, BPIn, BPIN, BPnN
+_BSP_HAS_NEG = {b"NIpB", b"NnpB", b"NIPB", b"NnPB"}     # BpIN, BpnN, BPIN, BPnN
 
 
 def _skip_bsp_tree(data: bytes, off: int, bsp_type: str = "Drawing",
@@ -1757,8 +1767,8 @@ def _skip_bsp_tree(data: bytes, off: int, bsp_type: str = "Drawing",
 
     if off + 4 > len(data):
         return len(data)  # gracefully stop at end of buffer
-    node_type, off = _u32(data, off)
-    tag = struct.pack("<I", node_type).decode("ascii", errors="replace")
+    node_type = data[off:off + 4]
+    off += 4
 
     if node_type == _BSP_LEAF:
         # LeafIndex (int32)
