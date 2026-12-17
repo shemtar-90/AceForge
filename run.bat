@@ -10,7 +10,12 @@ title ACEForge
 echo Starting ACEForge...
 echo.
 
-python -B -m aceforge.main
+REM Prefer the project virtualenv (has pywebview/pythonnet); fall back to system Python
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" -B -m aceforge.main
+) else (
+    python -B -m aceforge.main
+)
 
 REM Keep the window open if it crashed so the traceback stays readable
 if errorlevel 1 (
