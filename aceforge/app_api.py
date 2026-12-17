@@ -4,9 +4,7 @@ Python methods exposed to the JavaScript frontend via pywebview's js_api.
 Called from JS as: window.pywebview.api.method_name(args)
 """
 
-import queue
 import re
-from aceforge.lore_api import LoreMixin
 import threading
 import json
 import os
@@ -15,29 +13,17 @@ from datetime import datetime
 
 from .config import Config
 from .skill_loader import SkillLoader
-from .api_client import APIClient, KNOWN_ENDPOINTS, DEFAULT_MODELS, GROQ_BASE_URL, OLLAMA_BASE_URL
 from .sql_parser import parse_and_save_files
-from .ai.agent_loop import AgentLoop
 from .json_to_sql import extract_and_convert as _json_to_sql
 from .quest_templates import get_all_templates, get_template_fields, run_template
 from .emote_parser import parse_emote_text
 
 
-class AppAPI(LoreMixin):
+class AppAPI:
     def __init__(self, config: Config):
         self.config = config
         self.skill_loader = SkillLoader()
-        self.api_client = APIClient(
-            api_key=config.api_key,
-            model=config.model,
-            provider=config.provider,
-            base_url=config.base_url,
-        )
         self._window = None
-        self._generating = False
-        self._chunk_queue      = queue.Queue()
-        self._last_ai_response = ''  # stored Python-side to avoid bridge size limit
-        self._agent_loop = None  # AgentLoop instance for Advanced Generation mode
         self._saved_index = []          # cached searchable saved-item index
         self._saved_index_built = False # rebuilt lazily / after saves
 
@@ -48,10 +34,6 @@ class AppAPI(LoreMixin):
 
     def get_config(self) -> dict:
         return {
-            "provider":     self.config.provider,
-            "api_key_set":  bool(self.config.api_key),
-            "model":        self.config.model,
-            "base_url":     self.config.base_url,
             "server_name":  self.config.server_name,
             "author":       self.config.get("author", ""),
             "output_dir":   self.config.output_dir,
@@ -63,17 +45,10 @@ class AppAPI(LoreMixin):
             "wcid_ranges":  self.config.get_wcid_ranges(),
             "base_wcid_ranges": self.config.get_base_wcid_ranges(),
             "auto_open_folder": self.config.get("auto_open_folder", True),
-            "ollama_mode":     self.config.get("ollama_mode", False),
-            # Send provider metadata to JS for building the UI
-            "known_endpoints": KNOWN_ENDPOINTS,
-            "default_models":  DEFAULT_MODELS,
         }
 
     def save_config(self, data: dict) -> dict:
         try:
-            if "provider"    in data: self.config.provider    = data["provider"]
-            if "model"       in data: self.config.model       = data["model"]
-            if "base_url"    in data: self.config.base_url    = data["base_url"]
             if "server_name" in data: self.config.server_name = data["server_name"]
             if "author"      in data: self.config.set("author", data["author"])
             if "output_dir"  in data: self.config.output_dir  = data["output_dir"]
@@ -82,8 +57,6 @@ class AppAPI(LoreMixin):
                        "clothingbase_output_dir"):
                 if _k in data:
                     self.config.set(_k, str(data[_k] or "").strip())
-            if "api_key" in data and data["api_key"]:
-                self.config.api_key = data["api_key"]
             if "wcid_ranges" in data:
                 self.config.set("wcid_ranges", data["wcid_ranges"])
             if "base_wcid_ranges" in data and isinstance(data["base_wcid_ranges"], list):
@@ -104,50 +77,9 @@ class AppAPI(LoreMixin):
                     self.config.set("base_wcid_ranges", cleaned)
 
             self.config.save()
-
-            # Refresh the API client with new credentials
-            self.api_client.update_credentials(
-                api_key=self.config.api_key,
-                model=self.config.model,
-                provider=self.config.provider,
-                base_url=self.config.base_url,
-            )
             return {"success": True}
         except Exception as e:
             return {"success": False, "error": str(e)}
-
-    def validate_key(self) -> dict:
-        """Test the currently saved API credentials."""
-        self.api_client.update_credentials(
-            api_key=self.config.api_key,
-            model=self.config.model,
-            provider=self.config.provider,
-            base_url=self.config.base_url,
-        )
-        ok, err = self.api_client.validate_key()
-        return {"valid": ok, "error": err}
-
-    def validate_key_with(
-        self,
-        provider: str,
-        api_key: str,
-        model: str,
-        base_url: str = "",
-    ) -> dict:
-        """
-        Test credentials passed directly from the Settings form.
-        Does NOT require saving first — used by the Test Connection button.
-        Uses a temporary client so saved credentials are not affected.
-        """
-        from .api_client import APIClient
-        temp = APIClient(
-            api_key=api_key,
-            model=model or "gemini-2.0-flash",
-            provider=provider,
-            base_url=base_url,
-        )
-        ok, err = temp.validate_key()
-        return {"valid": ok, "error": err}
 
     # ── File Operations ────────────────────────────────────────────────────────
 
@@ -734,297 +666,6 @@ class AppAPI(LoreMixin):
                 "error":        str(e),
             }
 
-    def start_planning(self, prompt: str, content_type: str, existing_sql: str = '') -> dict:
-        """Phase 1: Ask AI to produce a JSON plan of files needed."""
-        if self._generating:
-            return {"success": False, "error": "Already generating."}
-        if not self.config.api_key:
-            return {"success": False, "error": "No API key configured."}
-
-        self._generating = True
-        while not self._chunk_queue.empty():
-            try: self._chunk_queue.get_nowait()
-            except: break
-
-        wcid_ranges = self.config.get_wcid_ranges()
-        server_name = self.config.server_name or "Shattered Dawn"
-
-        edit_mode = bool(existing_sql and existing_sql.strip())
-        system_prompt = f"""You are an ACEmulator content {"editor" if edit_mode else "planner"} for the server "{server_name}".
-Analyze the user request and produce a complete JSON file plan.
-
-CRITICAL INSTRUCTIONS — READ CAREFULLY:
-1. You MUST list EVERY separate SQL file required to fully implement the request.
-2. Do NOT collapse multiple pieces of content into one file. Each distinct weenie, NPC, item, quest, or generator needs its OWN entry.
-3. If the user requests 10 monsters, plan 10 creature files PLUS 10 generator files = 20 entries.
-4. If the user requests a questline, plan every NPC, every item reward, every kill contract, and every generator needed.
-5. Do not summarize or reduce. Be complete. More files is better than fewer.
-
-Respond with ONLY a valid JSON object. No markdown fences, no explanation, no extra text before or after.
-
-JSON format (use exactly this structure):
-{{
-  "summary": "one sentence describing what will be created",
-  "files": [
-    {{"index": 0, "name": "WCID DescriptiveName.sql", "type": "creature", "wcid": 800001, "description": "brief description"}},
-    {{"index": 1, "name": "WCID DescriptiveName Generator.sql", "type": "generator", "wcid": 810001, "description": "spawner for WCID 800001"}}
-  ]
-}}
-
-WCID ranges for {server_name}:
-- Creatures/Mobs: 800000-809999
-- Items/Custom objects: 810000-819999
-- Portals: 820000-829999
-- Bosses: 840000-849999
-- NPCs (quest givers, vendors): 850000-859999
-- Kill Contracts: 860000-869999
-- Custom Gear/Jewelry: 870000-879999
-- Generators: creature_wcid + 10000 (e.g. creature 800001 → generator 810001)
-
-File planning rules:
-- One file per weenie (creature, NPC, item, weapon, armor, quest, generator)
-- Assign unique WCIDs in the correct range — no duplicates
-- Order files: items/rewards first, then creatures/NPCs, then quests, then generators last
-- Name format: "WCID DescriptiveName.sql"
-- Every creature or NPC MUST have a paired generator file so it spawns in world
-- Generator WCID = creature_wcid + 10000 (if that range is taken, use creature_wcid + 5000)
-
-Think step by step before writing JSON:
-- What distinct creatures/NPCs does this request need?
-- What items or rewards are needed?
-- What quests or kill contracts are needed?
-- What generators are needed (one per creature/NPC)?
-Count all of the above, then write that many entries in the files array."""
-
-        self.api_client.update_credentials(
-            api_key=self.config.api_key,
-            model=self.config.model,
-            provider=self.config.provider,
-            base_url=self.config.base_url,
-        )
-
-        def _plan_done(text: str):
-            self._generating = False
-            self._last_plan_text = text
-            self._chunk_queue.put({"type": "plan_ready", "text": text})
-            print(f"[PLAN] done, {len(text)} chars", flush=True)
-
-        # In edit mode, prepend the existing SQL so AI knows what to modify
-        planning_prompt = prompt
-        if existing_sql and existing_sql.strip():
-            # Store for use by generate_planned_file
-            self._editing_sql = existing_sql.strip()
-            planning_prompt = (
-                f"EXISTING WEENIE SQL (modify this, do not create new):\n```sql\n{existing_sql[:8000]}\n```\n\n"
-                f"USER REQUEST: {prompt}"
-            )
-        else:
-            self._editing_sql = ""
-
-        try:
-            threading.Thread(
-                target=self.api_client.stream_generate,
-                args=(system_prompt, planning_prompt, self._on_chunk, _plan_done, self._on_error),
-                daemon=True,
-            ).start()
-        except Exception as e:
-            self._generating = False
-            return {"success": False, "error": str(e)}
-        return {"success": True}
-
-    def generate_planned_file(self, plan_json: str, file_index: int,
-                              original_prompt: str, existing_sql: str = '',
-                              gen_mode: str = 'base') -> dict:
-        """
-        Phase 2: Generate one planned file.
-        gen_mode='base'     → direct single-call generation per file (fast, accurate SQL)
-        gen_mode='advanced' → AgentLoop with self-review, auto-continuation, context threading
-        """
-        if self._generating:
-            return {"success": False, "error": "Already generating."}
-        if not self.config.api_key:
-            return {"success": False, "error": "No API key configured."}
-
-        try:
-            plan = json.loads(plan_json)
-        except Exception as e:
-            return {"success": False, "error": f"Plan parse error: {e}"}
-
-        # Use stored editing SQL from planning phase if not provided
-        if not existing_sql:
-            existing_sql = getattr(self, "_editing_sql", "")
-
-        # ── Base mode: direct single-call generation per file ─────────────
-        # Same plan/approve/save flow, no AgentLoop overhead.
-        if gen_mode != 'advanced':
-            return self._generate_file_direct(plan_json, file_index, original_prompt, existing_sql)
-
-        self.api_client.update_credentials(
-            api_key=self.config.api_key,
-            model=self.config.model,
-            provider=self.config.provider,
-            base_url=self.config.base_url,
-        )
-
-        # Create or reuse the AgentLoop for this session.
-        # Reuse if plan hasn't changed (same session); reset if new plan.
-        current_summary = plan.get("summary", "")
-        if (self._agent_loop is None
-                or getattr(self._agent_loop, "_last_plan_summary", None) != current_summary
-                or file_index == 0):
-            def _clear_generating():
-                self._generating = False
-            self._agent_loop = AgentLoop(
-                api_client=self.api_client,
-                skill_loader=self.skill_loader,
-                config=self.config,
-                chunk_queue=self._chunk_queue,
-                process_emote_scripts=self._process_emote_scripts,
-                save_file=self._save_single_file,
-                on_complete=_clear_generating,
-            )
-            self._agent_loop._last_plan_summary = current_summary
-
-        self._generating = True
-        # Clear stale chunks
-        while not self._chunk_queue.empty():
-            try: self._chunk_queue.get_nowait()
-            except: break
-
-        # Forward _generating state to the loop (it manages its own flag too)
-        started = self._agent_loop.run_file(
-            plan=plan,
-            file_index=file_index,
-            original_prompt=original_prompt,
-            editing_sql=existing_sql,
-        )
-        if not started:
-            self._generating = False
-            return {"success": False, "error": "Agent loop already running."}
-
-        return {"success": True}
-
-    def _generate_file_direct(self, plan_json: str, file_index: int,
-                               original_prompt: str, existing_sql: str) -> dict:
-        """Base mode: generate one planned file in a single focused API call."""
-        try:
-            plan = json.loads(plan_json)
-        except Exception as e:
-            return {"success": False, "error": f"Plan parse error: {e}"}
-
-        files = plan.get("files", [])
-        if file_index >= len(files):
-            return {"success": False, "error": "File index out of range."}
-
-        file_entry = files[file_index]
-        fname  = file_entry.get("name", f"file_{file_index}.sql")
-        ftype  = file_entry.get("type", "creature")
-        wcid   = file_entry.get("wcid", 800000)
-        fdesc  = file_entry.get("description", "")
-        total  = len(files)
-        server = self.config.server_name or "Shattered Dawn"
-        is_local = (self.config.get('provider','anthropic') in ('ollama',)
-                    or bool(self.config.get('ollama_mode', False)))
-
-        # Other files in the plan for cross-reference context
-        other_ctx = "\n".join(
-            f"  - File {i+1}: WCID {f['wcid']} | {f['name']} | {f['description']}"
-            for i, f in enumerate(files) if i != file_index
-        ) or "  (none)"
-
-        # JSON schema prompt — replaces the large SKILL.md SQL prompt
-        try:
-            from pathlib import Path
-            import sys
-            _base = Path(sys._MEIPASS) if hasattr(sys, '_MEIPASS') else Path(__file__).parent
-            _json_schema = (_base / 'references' / 'ai_json_schema.md').read_text(encoding='utf-8')
-            _emote_fmt   = (_base / 'references' / 'emote_format.md').read_text(encoding='utf-8')
-        except Exception:
-            _json_schema = 'Output a JSON object describing the ACE content.'
-            _emote_fmt   = ''
-
-        system = (
-            f'You are an ACEmulator content generator for the server "{server}".\n'
-            f'You output ONLY a JSON object. Never write SQL.\n\n'
-            + _json_schema
-            + ('\n\n' + _emote_fmt if _emote_fmt else '')
-        )
-
-        system += f"""
-
-## File Context
-You are generating FILE {file_index + 1} of {total}.
-This file: WCID {wcid} | {fname} | {fdesc}
-
-Other files in this generation set (for WCID cross-references):
-{other_ctx}
-
-Output raw SQL only — no markdown fences, no explanations.
-Start with: /* ===== FILE: {fname} ===== */
-"""
-
-        edit_ctx = (
-            f"EXISTING SQL TO MODIFY:\n```sql\n{existing_sql[:6000]}\n```\n\n"
-            if existing_sql else ""
-        )
-        user = (
-            f"{edit_ctx}"
-            f"Generate a JSON object for: {fdesc}\n"
-            f"Original request: {original_prompt}\n"
-            f"WCID: {wcid} | File: {fname}\n"
-            f"Output ONLY the JSON object. No SQL. No explanations."
-        )
-
-        self.api_client.update_credentials(
-            api_key=self.config.api_key,
-            model=self.config.model,
-            provider=self.config.provider,
-            base_url=self.config.base_url,
-        )
-
-        self._generating = True
-        while not self._chunk_queue.empty():
-            try: self._chunk_queue.get_nowait()
-            except: break
-
-        def _done(text: str):
-            self._generating = False
-            try:
-                # Convert JSON output to SQL, then run emote YAML conversion
-                sql = _json_to_sql(text, fname)
-                if not sql.strip():
-                    # Fallback: treat as raw SQL if no JSON found
-                    sql = text
-                sql = self._process_emote_scripts(sql)
-                save = self._save_single_file(sql, fname)
-            except Exception as e:
-                save = {"success": False, "error": str(e)}
-            self._chunk_queue.put({
-                "type": "file_done",
-                "file_index": file_index,
-                "file_name": fname,
-                "save": save,
-                "total": total,
-                "review_issues": [],
-            })
-
-        def _err(msg: str):
-            self._generating = False
-            self._chunk_queue.put({"type": "error", "message": msg})
-
-        self._generating = True  # set before thread starts — prevents stall detection gap
-        # Use a bare chunk handler that always queues — avoids _on_chunk's _generating guard
-        _q = self._chunk_queue
-        def _chunk(text: str):
-            _q.put({"type": "chunk", "text": text})
-        import threading
-        threading.Thread(
-            target=self.api_client.stream_generate,
-            args=(system, user, _chunk, _done, _err, 0.2),  # 0.2 = precise SQL generation
-            daemon=True,
-        ).start()
-        return {"success": True}
-
     def _save_single_file(self, content: str, suggested_name: str) -> dict:
         """Save one SQL file immediately, routed to the per-type output dir.
         Used by QuestForge's per-file save so quest-flag files land in the
@@ -1052,92 +693,6 @@ Start with: /* ===== FILE: {fname} ===== */
             print(f"[SAVE] error: {traceback.format_exc()}", flush=True)
             return {"success": False, "error": str(e)}
 
-
-    def continue_generation(self, pass_num: int) -> dict:
-        """Continue a truncated generation — appends to _last_ai_response."""
-        if self._generating:
-            return {"success": False, "error": "Already generating."}
-
-        tail = self._last_ai_response[-600:] if self._last_ai_response else ""
-        if not tail:
-            return {"success": False, "error": "No previous output to continue from."}
-
-        continuation_prompt = (
-            "Continue generating exactly where you left off. "
-            "Do NOT restate the file header or any SQL already written. "
-            "Do NOT add introductory text. "
-            "Begin IMMEDIATELY from after this last line:\n\n"
-            f"...{tail}"
-        )
-        # Minimal system prompt for continuation
-        system_prompt = (
-            "You are continuing an ACEmulator SQL generation. "
-            "Output only raw SQL continuation with /* ===== FILE: name.sql ===== */ "
-            "markers for any new files. No markdown fences, no explanations."
-        )
-        self._generating = True
-        self._continuation_pass = pass_num
-
-        def _on_done_continuation(text: str):
-            self._generating = False
-            text = self._process_emote_scripts(text)   # convert WeenieFab blocks → SQL
-            self._last_ai_response = self._last_ai_response + "\n" + text
-            stripped = text.rstrip()
-            looks_truncated = bool(stripped) and not any(
-                stripped.endswith(s) for s in (";", "*/", "---", "```")
-            )
-            self._chunk_queue.put({
-                "type": "done",
-                "truncated": looks_truncated,
-                "pass": pass_num,
-            })
-            print(f"[API] continuation pass {pass_num} done, appended {len(text)} chars", flush=True)
-
-        try:
-            self.api_client.update_credentials(
-                api_key=self.config.api_key,
-                model=self.config.model,
-                provider=self.config.provider,
-                base_url=self.config.base_url,
-            )
-            threading.Thread(
-                target=self.api_client.stream_generate,
-                args=(system_prompt, continuation_prompt,
-                      self._on_chunk, _on_done_continuation, self._on_error),
-                daemon=True,
-            ).start()
-        except Exception as e:
-            self._generating = False
-            return {"success": False, "error": str(e)}
-        return {"success": True}
-
-
-    def save_ai_files(self, content_type: str = "creature") -> dict:
-        try:
-            full_response = self._last_ai_response
-            if not full_response:
-                return {"success": False, "error": "No content to save — generate first."}
-            output_dir = str(self.config.output_dir or "").strip()
-            if not output_dir:
-                output_dir = str(Path.home() / "Documents" / "ACEForge" / "output")
-            # Ensure output dir exists
-            Path(output_dir).mkdir(parents=True, exist_ok=True)
-            written = parse_and_save_files(full_response, output_dir, subfolder="",
-                                           dir_for_content=self._resolve_output_dir)
-            if not written:
-                return {"success": False, "error": "Parser found no SQL content in response. Ensure AI output contains FILE: markers or valid SQL."}
-            return {
-                "success": True,
-                "files":  [os.path.basename(f) for f in written],
-                "count":  len(written),
-                "folder": os.path.dirname(written[0]),
-            }
-        except PermissionError as e:
-            return {"success": False, "error": f"Permission denied writing to output directory: {e}"}
-        except Exception as e:
-            import traceback
-            print(f"[SAVE] exception: {traceback.format_exc()}", flush=True)
-            return {"success": False, "error": str(e)}
 
     # ── Content Libraries ─────────────────────────────────────────────────────
 
@@ -1273,12 +828,9 @@ Start with: /* ===== FILE: {fname} ===== */
 
     def generate_quest_template(self, template_id: str, params_json: str) -> dict:
         """
-        Deterministically generate all SQL files for a quest template, then
-        send every dialogue line (Tell/DirectBroadcast/LocalBroadcast/
-        WorldBroadcast/Say/FellowBroadcast) to the AI in a single batched
-        request so it can rewrite them in the NPC's stated personality —
-        everything else (WCIDs, quest flags, generator rows, structure)
-        stays exactly as the deterministic template produced it.
+        Deterministically generate all SQL files for a quest template.
+        Everything — WCIDs, quest flags, generator rows, structure, and NPC
+        dialogue — comes straight from the template; no AI post-processing.
         Returns {success, files: [{filename, sql, type}], error}
         """
         try:
@@ -1286,626 +838,34 @@ Start with: /* ===== FILE: {fname} ===== */
         except Exception as e:
             return {"success": False, "error": f"Invalid params: {e}", "files": []}
 
-        # Enrich item descriptions with emote hints for the AI
-        params = self._enrich_item_descriptions(params)
-
         try:
             files = run_template(template_id, params, self.config)
-            # Process emote scripts in each file
+            # Process emote scripts in each file (WeenieFab blocks → SQL)
             for f in files:
                 f["sql"] = self._process_emote_scripts(f["sql"])
-            # Rewrite dialogue lines in each NPC's personality, if given
-            files = self._rewrite_dialogue_with_ai(files, params)
             return {"success": True, "files": files, "error": None}
         except Exception as e:
             import traceback
             return {"success": False, "error": str(e), "files": [],
                     "traceback": traceback.format_exc()}
 
-    # ── "What Do You Want?" — natural-language → structured quest params ──────
-    # Creature types the batch/turn-in forms understand, as "Label (int)".
-    _CREATURE_TYPES = [
-        'Olthoi (1)', 'Banderling (2)', 'Drudge (3)', 'Mosswart (4)',
-        'Lugian (5)', 'Tumerok (6)', 'Mite (7)', 'Tusker (8)', 'Golem (13)',
-        'Undead (14)', 'Gromnie (15)', 'Reedshark (16)', 'Armoredillo (17)',
-        'Fae (18)', 'Virindi (19)', 'Wisp (20)', 'Shadow (22)', 'Mattekar (23)',
-        'Monouga (28)', 'Zefir (29)', 'Skeleton (30)', 'Human (31)',
-        'Shreth (32)', 'FireElemental (38)', 'Snowman (39)', 'Grievver (44)',
-        'Ursuin (46)', 'AcidElemental (60)', 'FrostElemental (61)', 'Burun (75)',
-        'GearKnight (99)', 'Gurog (100)', 'Anekshay (101)',
-    ]
-    _LOOT_TIERS = ['None (0)', 'T4 (3101)', 'T5 (3102)', 'T6 (3103)',
-                   'T7 (3104)', 'T8 (3105)']
-
-    def _ct_label(self, name: str) -> str:
-        """Map a loose creature-type name ('tumerok', 'Tumerok (6)', 'undead')
-        to the canonical 'Label (int)' string. Returns '' if unrecognized."""
-        if not name:
-            return ''
-        key = re.sub(r'\s*\(\d+\)\s*$', '', str(name)).strip().lower()
-        for lbl in self._CREATURE_TYPES:
-            if lbl.split(' (')[0].lower() == key:
-                return lbl
-        return ''
-
-    def _lt_label(self, name: str) -> str:
-        """Map a loose loot-tier value ('t6', 'tier 8', '8', '3103') → 'Label (int)'."""
-        s = str(name or '').strip().lower()
-        s = s.replace('lootgen', '').replace('tier', '').strip()
-        if not s or s in ('none', '0', 'no', 'false', ''):
-            return 'None (0)'
-        if s in ('4', '5', '6', '7', '8'):     # bare tier number → t4..t8
-            s = 't' + s
-        for lbl in self._LOOT_TIERS:
-            base = lbl.split(' (')[0].lower()          # 't6'
-            num = lbl.split('(')[1].rstrip(')')        # '3103'
-            if s == base or s == num or s == '(' + num + ')':
-                return lbl
-        return 'None (0)'
-
-    def plan_quest_from_prompt(self, prompt: str, quest_kind: str) -> dict:
-        """Turn a free-text prompt into structured quest-form parameters.
-
-        The LLM is used ONLY as a parameter extractor — it never writes SQL.
-        It reads the prompt and emits a small JSON object of field values, which
-        the frontend loads into the existing quest form for review. The proven
-        deterministic engine then builds the SQL when the user hits Generate.
-
-        quest_kind: 'kill_task' | 'item_turnin' | 'delivery'
-        Returns {success, kind, shared?, rows?, form?, notes, error, raw?}.
-        """
-        prompt = (prompt or '').strip()
-        if not prompt:
-            return {"success": False, "error": "Please describe what you want."}
-        kind = (quest_kind or 'kill_task').strip()
-        if kind not in ('kill_task', 'item_turnin', 'delivery'):
-            return {"success": False, "error": f"Unknown quest kind: {kind}"}
-
-        system_prompt = self._build_quest_plan_system_prompt(kind)
-        res = self._ai_generate_sync(system_prompt, prompt,
-                                     temperature=0.6, timeout=90.0)
-        if not res.get("success"):
-            return {"success": False, "error": res.get("error", "AI request failed")}
-
-        raw = res.get("text", "")
-        data = self._extract_json_object(raw)
-        if data is None:
-            return {"success": False,
-                    "error": "The AI response could not be parsed as JSON.",
-                    "raw": raw[:1200]}
-
-        try:
-            plan = self._normalize_quest_plan(kind, data)
-        except Exception as e:
-            return {"success": False, "error": f"Could not build plan: {e}",
-                    "raw": raw[:1200]}
-        plan.update({"success": True, "error": None})
-        return plan
-
-    def _extract_json_object(self, text: str):
-        """Best-effort extraction of the first JSON object from an LLM reply
-        (tolerates ```json fences and trailing prose)."""
-        if not text:
-            return None
-        cleaned = re.sub(r'```(?:json)?', '', text, flags=re.IGNORECASE).replace('```', '').strip()
-        start = cleaned.find('{')
-        end = cleaned.rfind('}')
-        if start < 0 or end <= start:
-            return None
-        try:
-            return json.loads(cleaned[start:end + 1])
-        except Exception:
-            return None
-
-    def _build_quest_plan_system_prompt(self, kind: str) -> str:
-        """System prompt instructing the model to emit structured JSON params.
-        Encodes the app's default rules (blank reward unless asked, XP/Lum off
-        unless asked, random creature types unless specified, creative fill)."""
-        types = ", ".join(t.split(' (')[0] for t in self._CREATURE_TYPES)
-        rules = (
-            "You convert a content builder's request into JSON parameters for an "
-            "Asheron's Call quest generator. Follow every rule exactly.\n\n"
-            "OUTPUT: Return ONLY one JSON object — no prose, no markdown, no code fences.\n\n"
-            "CREATIVITY — whenever a detail is not given, invent a good one in "
-            "Asheron's Call style. Be evocative, never generic:\n"
-            "- Creature NAMES must be distinctive proper names, NEVER the bare type word. "
-            "Do not name a creature \"Mite\", \"Lugian\", \"Mosswart\", or \"Undead\". "
-            "Build an epithet + noun (optionally a rank/title). Examples: "
-            "Mite -> \"Gloomfang Skitterling\"; Lugian -> \"Ironbrow Marauder\"; "
-            "Mosswart -> \"Bogrot Witchdoctor\"; Undead -> \"Ashen Revenant\"; "
-            "Golem -> \"Riftborn Sentinel\"; Tumerok -> \"Crimson Warband Reaver\"; "
-            "Virindi -> \"Whispering Arbiter\". Every creature gets its OWN distinct name.\n"
-            "- NPC names have character: a name plus a fitting title or epithet, e.g. "
-            "\"Ulgrim the Unpleasant\", \"Nantesa, Keeper of Relics\", \"Sergeant Boruq\".\n"
-            "- ITEM names are flavorful and specific (\"Sealed Tumerok War-Missive\", "
-            "not \"Quest Item\").\n"
-            "- PERSONALITIES/descriptions are a short vivid phrase (\"gruff, battle-scarred "
-            "veteran\"; \"nervous archivist who hoards secrets\").\n\n"
-            "CREATURE TYPES: only use names from this list; if the user does not specify, "
-            "pick a DIFFERENT fitting type for each creature: " + types + ".\n\n"
-            "REWARDS default to OFF unless the user asks:\n"
-            "- No reward item mentioned -> leave reward item fields blank.\n"
-            "- No XP mentioned -> reward_xp 0, omit xp_type.\n"
-            "- No Luminance mentioned -> reward_luminance 0.\n\n"
-            "XP AWARD TYPE — infer it from the wording:\n"
-            "- A flat XP number (\"5 million xp\") -> xp_type \"AwardXP\", reward_xp = that number.\n"
-            "- \"unshared\"/\"no share\"/\"per player\" XP -> xp_type \"AwardNoShareXP\", reward_xp = number.\n"
-            "- A PERCENTAGE or \"level proportional\" XP (\"25%\", \"0.25\", \"scale to level\") -> "
-            "xp_type \"AwardLevelProportionalXP\" and xp_percent as a DECIMAL (25% -> 0.25); "
-            "in this case DO NOT set a flat reward_xp.\n"
-        )
-        if kind == 'kill_task':
-            return rules + (
-                "\nTASK: Build one or more KILL TASK quests (one per creature requested; "
-                "default 1). Use the item-giver method unless the user clearly wants an NPC "
-                "giver. Return JSON of this exact shape:\n"
-                "{\n"
-                '  "shared": { "repeat_hours": 20 },\n'
-                '  "tasks": [\n'
-                "    {\n"
-                '      "creature_name": "distinctive proper name (NOT the type word)",\n'
-                '      "creature_type": "one type name from the list",\n'
-                '      "creature_level": 150,\n'
-                '      "kill_count": 25,\n'
-                '      "spawn_count": 5,                // creatures the generator spawns at once\n'
-                '      "giver": "item",                 // "item" or "npc"\n'
-                '      "item_name": "giver item name (if giver=item)",\n'
-                '      "npc_name": "giver NPC name (if giver=npc)",\n'
-                '      "npc_description": "giver personality (optional)",\n'
-                '      "loot_tier": "None",             // None or T4..T8\n'
-                '      "reward_item": "",               // blank unless user asked\n'
-                '      "reward_xp": 0,                  // flat XP; 0 unless asked\n'
-                '      "xp_type": "AwardXP",            // AwardXP | AwardNoShareXP | AwardLevelProportionalXP\n'
-                '      "xp_percent": 0,                 // DECIMAL, only for AwardLevelProportionalXP (0.25 = 25%)\n'
-                '      "reward_luminance": 0            // 0 unless asked\n'
-                "    }\n"
-                "  ]\n"
-                "}\n\n"
-                "PER-TASK VALUES ARE INDEPENDENT. creature_level, kill_count, spawn_count, "
-                "loot_tier, xp_percent (or reward_xp), and reward_luminance belong to EACH "
-                "task separately — put them ON EACH TASK, never only in \"shared\". When the "
-                "user describes groups of tasks with different stats, every task in a group "
-                "repeats that group's exact numbers, and different groups keep DIFFERENT "
-                "numbers. Do not copy one group's values onto another. This includes "
-                "loot_tier: a tier stated for ONE group applies to that group ONLY — every "
-                "other group stays \"None\" unless the user gave it a tier too.\n"
-                "EXAMPLE — \"3 tasks at level 275, 15% xp, 25000 luminance, kill 50, spawn 5, "
-                "loot tier 8; then 3 at level 350, 25% xp, 50000 luminance, kill 1, spawn 1\" "
-                "-> 6 tasks: the first three each have creature_level 275, xp_percent 0.15, "
-                "reward_luminance 25000, kill_count 50, spawn_count 5, loot_tier \"T8\"; the "
-                "next three each have creature_level 350, xp_percent 0.25, reward_luminance "
-                "50000, kill_count 1, spawn_count 1, loot_tier \"None\" (no tier was stated "
-                "for them).\n\n"
-                "NAMING: If the user says the giver items are called e.g. \"Commissions\", set "
-                'each item_name to "<Creature Name> Commission".'
-            )
-        if kind == 'item_turnin':
-            return rules + (
-                "\nTASK: Build one ITEM TURN-IN quest (collect an item, hand it to an NPC).\n"
-                "Return JSON with these fields (omit or blank any not implied):\n"
-                "{\n"
-                '  "quest_prefix": "ShortNoSpaces",\n'
-                '  "npc_name": "quest giver NPC (with a title/epithet)",\n'
-                '  "npc_description": "vivid personality phrase",\n'
-                '  "item_name": "flavorful item to collect",\n'
-                '  "item_description": "one-line lore",\n'
-                '  "multi_item_count": 1,\n'
-                '  "item_drop_creature": "distinctive creature that drops it (optional)",\n'
-                '  "item_drop_creature_type": "type name (optional)",\n'
-                '  "item_drop_level": 150,\n'
-                '  "item_drop_loot_tier": "None",\n'
-                '  "reward_xp": 0,                  // flat XP; 0 unless asked\n'
-                '  "xp_type": "AwardXP",            // AwardXP | AwardNoShareXP | AwardLevelProportionalXP\n'
-                '  "xp_percent": 0,                 // DECIMAL, only for AwardLevelProportionalXP\n'
-                '  "reward_luminance": 0,           // 0 unless asked\n'
-                '  "reward_pyreals": 0,\n'
-                '  "repeat_hours": 20,\n'
-                '  "reward_item_name": "",          // blank unless user asked\n'
-                '  "reward_item_description": ""\n'
-                "}"
-            )
-        # delivery
-        return rules + (
-            "\nTASK: Build one DELIVERY quest (carry an item from NPC A to NPC B, "
-            "optionally chaining to C and D).\n"
-            "Return JSON with these fields (omit NPC C/D unless a longer chain is implied):\n"
-            "{\n"
-            '  "quest_prefix": "ShortNoSpaces",\n'
-            '  "item_name": "flavorful item to carry",\n'
-            '  "item_description": "one-line lore",\n'
-            '  "item_count": 1,\n'
-            '  "npc_a_name": "quest giver (with title/epithet)",\n'
-            '  "npc_a_description": "vivid personality phrase",\n'
-            '  "npc_b_name": "recipient (with title/epithet)",\n'
-            '  "npc_b_description": "vivid personality phrase",\n'
-            '  "npc_c_name": "",\n'
-            '  "npc_d_name": "",\n'
-            '  "reward_xp": 0,                  // flat XP; 0 unless asked\n'
-            '  "xp_type": "AwardXP",            // AwardXP | AwardNoShareXP | AwardLevelProportionalXP\n'
-            '  "xp_percent": 0,                 // DECIMAL, only for AwardLevelProportionalXP\n'
-            '  "reward_luminance": 0,           // 0 unless asked\n'
-            '  "reward_pyreals": 0,\n'
-            '  "repeat_hours": 20\n'
-            "}"
-        )
-
-    @staticmethod
-    def _xp_plan(src: dict) -> dict:
-        """Resolve XP-reward fields from a dict of LLM values.
-
-        Distinguishes a flat XP award from a level-proportional (percentage) one,
-        and normalizes the award type. Returns:
-          {use:'yes'|'no', xp_type, reward_xp:str, xp_percent:str}
-        """
-        def _amt(v):
-            try: return int(float(str(v).strip() or 0))
-            except Exception: return 0
-        def _pct(v):
-            try: return float(str(v).strip() or 0)
-            except Exception: return 0.0
-        raw_type = str(src.get('xp_type') or '').strip().lower()
-        pct = _pct(src.get('xp_percent'))
-        if pct > 1:                      # "25" meaning 25% -> 0.25
-            pct = pct / 100.0
-        flat = _amt(src.get('reward_xp'))
-        proportional = ('proportion' in raw_type or 'level' in raw_type or pct > 0)
-        noshare = ('noshare' in raw_type or 'no share' in raw_type
-                   or 'no-share' in raw_type or 'unshared' in raw_type)
-        if proportional:
-            if pct <= 0:
-                pct = 0.25
-            return {"use": "yes", "xp_type": "AwardLevelProportionalXP",
-                    "reward_xp": "", "xp_percent": f"{pct:g}"}
-        if flat > 0:
-            return {"use": "yes",
-                    "xp_type": "AwardNoShareXP" if noshare else "AwardXP",
-                    "reward_xp": str(flat), "xp_percent": ""}
-        return {"use": "no", "xp_type": "AwardXP", "reward_xp": "", "xp_percent": ""}
-
-    def _normalize_quest_plan(self, kind: str, data: dict) -> dict:
-        """Convert the LLM's JSON into the exact shape the frontend forms load."""
-        def _amt(v):
-            try:
-                n = int(float(str(v).strip() or 0)); return n
-            except Exception:
-                return 0
-        def _prefix(name: str, suffix: str) -> str:
-            return re.sub(r'[^A-Za-z0-9]', '', str(name or '')) + suffix
-
-        if kind == 'kill_task':
-            shared_in = data.get('shared') or {}
-            tasks = data.get('tasks') or data.get('rows') or []
-            if isinstance(tasks, dict):
-                tasks = list(tasks.values())
-            tasks = [t for t in tasks if isinstance(t, dict)]
-            if not tasks:
-                raise ValueError("no tasks produced")
-
-            # Resolve XP per task (shared XP hints apply to any task that omits them).
-            xp_per = [self._xp_plan({**shared_in, **t}) for t in tasks]
-            xp_types = [x["xp_type"] for x in xp_per if x["use"] == "yes"]
-            if any(x == "AwardLevelProportionalXP" for x in xp_types):
-                shared_xp_type = "AwardLevelProportionalXP"
-            elif any(x == "AwardNoShareXP" for x in xp_types):
-                shared_xp_type = "AwardNoShareXP"
-            else:
-                shared_xp_type = "AwardXP"
-            any_xp = any(x["use"] == "yes" for x in xp_per)
-            proportional = (shared_xp_type == "AwardLevelProportionalXP")
-
-            rows = []
-            any_lum = False
-            for t, xp in zip(tasks, xp_per):
-                cname = str(t.get('creature_name') or '').strip() or 'Unknown Creature'
-                giver = str(t.get('giver') or 'item').strip().lower()
-                giver = 'npc' if giver == 'npc' else 'item'
-                rlum = _amt(t.get('reward_luminance'))
-                any_lum = any_lum or rlum > 0
-                # Batch form: one shared xp_type; per-row reward_xp or xp_percent.
-                row_xp = '' if proportional else xp["reward_xp"]
-                row_pct = (xp["xp_percent"] or '0.25') if proportional else '0.25'
-                rows.append({
-                    "prefix": _prefix(cname, "KT"),
-                    "giver_type": giver,
-                    "item_name": str(t.get('item_name') or '').strip(),
-                    "npc_name": str(t.get('npc_name') or '').strip(),
-                    "npc_description": str(t.get('npc_description') or '').strip(),
-                    "creature_name": cname,
-                    "creature_type": self._ct_label(t.get('creature_type')) or 'Tumerok (6)',
-                    "creature_level": str(_amt(t.get('creature_level')) or 150),
-                    "kill_count": str(_amt(t.get('kill_count')) or 25),
-                    "spawn_count": str(_amt(t.get('spawn_count')) or 5),
-                    "loot_tier": self._lt_label(t.get('loot_tier')),
-                    "reward_xp": row_xp,
-                    "xp_percent": row_pct,
-                    "reward_luminance": str(rlum) if rlum > 0 else '',
-                    "reward_name": str(t.get('reward_item') or '').strip(),
-                    "reward_wcid": '',
-                })
-            shared = {
-                "repeat_hours": str(_amt(shared_in.get('repeat_hours')) or 20),
-                "xp_type": shared_xp_type,
-                "use_reward_xp": "yes" if any_xp else "no",
-                "use_reward_lum": "yes" if any_lum else "no",
-            }
-            return {"kind": "batch_kill_task", "shared": shared, "rows": rows,
-                    "notes": f"{len(rows)} kill task(s) drafted — review and Generate."}
-
-        # Simple single-form templates (item_turnin / delivery)
-        form = {}
-        def put(fid, val):
-            v = str(val).strip() if val is not None else ''
-            if v:
-                form[fid] = v
-
-        # Shared XP + Luminance handling for both simple templates.
-        xp = self._xp_plan(data)
-        toggles = {"use_reward_xp": xp["use"]}
-        if xp["use"] == "yes":
-            put('xp_type', xp["xp_type"])          # set BEFORE amount so the
-            if xp["reward_xp"]:                     # right field is visible for
-                put('reward_xp', xp["reward_xp"])   # collection (showWhen).
-            if xp["xp_percent"]:
-                put('xp_percent', xp["xp_percent"])
-        rlum = _amt(data.get('reward_luminance'))
-        if rlum > 0:
-            toggles["use_reward_lum"] = "yes"
-            put('reward_luminance', rlum)
-
-        if kind == 'item_turnin':
-            name = data.get('npc_name') or data.get('item_name') or 'Quest'
-            put('quest_prefix', data.get('quest_prefix') or _prefix(name, 'Quest'))
-            for fid in ('npc_name', 'npc_description', 'item_name',
-                        'item_description', 'multi_item_count',
-                        'item_drop_creature', 'item_drop_level',
-                        'reward_pyreals', 'repeat_hours',
-                        'reward_item_name', 'reward_item_description'):
-                put(fid, data.get(fid))
-            ct = self._ct_label(data.get('item_drop_creature_type'))
-            if ct:
-                put('item_drop_creature_type', ct)
-            lt = data.get('item_drop_loot_tier')
-            if lt:
-                put('item_drop_loot_tier', self._lt_label(lt))
-            return {"kind": "item_turnin", "form": form, "toggles": toggles,
-                    "notes": "Turn-in quest drafted — review and Generate."}
-
-        # delivery
-        put('quest_prefix', data.get('quest_prefix') or _prefix(
-            data.get('item_name') or 'Delivery', 'Run'))
-        for fid in ('item_name', 'item_description', 'item_count',
-                    'npc_a_name', 'npc_a_description', 'npc_b_name',
-                    'npc_b_description', 'npc_c_name', 'npc_c_description',
-                    'npc_d_name', 'reward_pyreals', 'repeat_hours'):
-            put(fid, data.get(fid))
-        return {"kind": "delivery", "form": form, "toggles": toggles,
-                "notes": "Delivery quest drafted — review and Generate."}
-
-    # Dialogue action types whose `message` text should be rewritten in the
-    # NPC's personality. Other emote actions (Give, AwardLuminance, Goto,
-    # etc.) are structural and never touched.
-    _DIALOGUE_TYPES = ("Tell", "DirectBroadcast", "LocalBroadcast",
-                        "WorldBroadcast", "Say", "FellowBroadcast")
-
-    def _ai_generate_sync(self, system_prompt: str, user_prompt: str,
-                           temperature: float = 0.7, timeout: float = 60.0) -> dict:
-        """Blocking wrapper around APIClient.stream_generate for a single
-        request/response call (no live UI streaming needed here)."""
-        import threading
-        done = threading.Event()
-        result = {"text": "", "error": None}
-
-        def on_chunk(_chunk): pass
-        def on_done(full_text):
-            result["text"] = full_text
-            done.set()
-        def on_error(msg):
-            result["error"] = msg
-            done.set()
-
-        self.api_client.stream_generate(
-            system_prompt, user_prompt, on_chunk, on_done, on_error, temperature
-        )
-        done.wait(timeout)
-        if not done.is_set():
-            return {"success": False, "error": "AI request timed out", "text": ""}
-        if result["error"]:
-            return {"success": False, "error": result["error"], "text": ""}
-        return {"success": True, "error": None, "text": result["text"]}
-
-    def _rewrite_dialogue_with_ai(self, files: list, params: dict) -> list:
-        """
-        Extract every Tell/Broadcast/Say message across all generated files,
-        grouped by which NPC speaks them (matched via the generated filename
-        slug), and send everything to the AI in one combined batched request
-        — each NPC's lines are clearly delineated with that NPC's stated
-        personality, so a multi-NPC template (e.g. Delivery's NPC A/B/C/D)
-        gets each voice rewritten distinctly in a single call. Every other
-        line (WCIDs, quest flags, structure) is untouched. On any failure,
-        returns `files` unmodified so the quest still generates with its
-        original templated dialogue.
-        """
-        import re, json as _json
-
-        # QuestForge's "AI-Written Dialogue" toggle. Absent means on, so the
-        # default stays "rewrite whenever a personality was supplied" — the UI
-        # only sends this key when the user explicitly opts out, in which case
-        # every NPC keeps its fast, generic templated dialogue.
-        if str(params.get("use_ai_dialogue", "yes")).strip().lower() in ("no", "false", "0"):
-            return files
-
-        def _slug(name: str) -> str:
-            return re.sub(r'[^a-z0-9]+', '_', (name or '').lower()).strip('_')
-
-        # Discover every NPC name/personality pair present in params:
-        # single-NPC templates use npc_name/npc_description; Delivery uses
-        # npc_a_name/npc_a_description through npc_d_name/npc_d_description.
-        npc_pairs = []  # [(name, personality)]
-        if params.get("npc_name"):
-            npc_pairs.append((params["npc_name"], (params.get("npc_description") or "").strip()))
-        for letter in ("a", "b", "c", "d"):
-            name = params.get(f"npc_{letter}_name")
-            if name:
-                npc_pairs.append((name, (params.get(f"npc_{letter}_description") or "").strip()))
-
-        # Only NPCs with a personality given are worth an AI rewrite — others
-        # keep their templated dialogue exactly as-is.
-        npc_pairs = [(n, p) for (n, p) in npc_pairs if p]
-        if not npc_pairs:
-            return files
-
-        msg_pattern = re.compile(
-            r"(/\*\s*(?:" + "|".join(self._DIALOGUE_TYPES) + r")\s*\*/"
-            r"\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*(?:NULL|0x[0-9A-Fa-f]+|\d+)\s*,\s*)'((?:[^']|'')*)'",
-            re.IGNORECASE,
-        )
-
-        def _unescape(s):  return s.replace("''", "'")
-        def _escape(s):    return s.replace("'", "''")
-
-        # Match each NPC-type file to its (name, personality) pair via the
-        # slugified name embedded in the generated filename. Both sides must be
-        # slugified: filenames are "800023 Test Giver.sql" (spaces) while _slug
-        # yields "test_giver" (underscores), so comparing a slug against the raw
-        # lowercased filename never matched and silently disabled every rewrite.
-        file_to_npc = {}  # file_idx -> (name, personality)
-        for fi, f in enumerate(files):
-            if f.get("type") != "npc":
-                continue
-            fname_slug = _slug(f["filename"])
-            for name, personality in npc_pairs:
-                if _slug(name) and _slug(name) in fname_slug:
-                    file_to_npc[fi] = (name, personality)
-                    break
-
-        if not file_to_npc:
-            return files  # couldn't confidently match any file to an NPC
-
-        # Collect every dialogue line, grouped by NPC, preserving per-file
-        # document order so the splice-back can match occurrences correctly.
-        groups = []  # [{npc_name, personality, lines: [{file_idx, original}]}]
-        group_by_npc = {}
-        for fi, (name, personality) in file_to_npc.items():
-            for m in msg_pattern.finditer(files[fi]["sql"]):
-                original = _unescape(m.group(2))
-                if not original.strip():
-                    continue
-                if name not in group_by_npc:
-                    group_by_npc[name] = {"npc_name": name, "personality": personality, "lines": []}
-                    groups.append(group_by_npc[name])
-                group_by_npc[name]["lines"].append({"file_idx": fi, "original": original})
-
-        groups = [g for g in groups if g["lines"]]
-        if not groups:
-            return files
-
-        # Build one combined prompt covering every NPC's lines, clearly
-        # delineated so the model applies the right voice to each group.
-        prompt_sections = []
-        flat_lines = []  # global order, matches the flat JSON array we expect back
-        n = 0
-        for g in groups:
-            prompt_sections.append(f"\n--- NPC: {g['npc_name']} (personality: {g['personality']}) ---")
-            for l in g["lines"]:
-                n += 1
-                prompt_sections.append(f"{n}. {l['original']}")
-                flat_lines.append(l)
-
-        system_prompt = (
-            "You rewrite Asheron's Call NPC dialogue lines to match each "
-            "NPC's stated personality. You will receive dialogue grouped by "
-            "NPC, each group labeled with that NPC's name and personality. "
-            "Rewrite each numbered line in its own NPC's voice, keeping the "
-            "same meaning, similar length, and any game mechanics/numbers/"
-            "item names mentioned exactly as given — only tone and phrasing "
-            "should change. Reply with ONLY a JSON array of strings, one per "
-            "numbered line in the SAME GLOBAL ORDER as given (ignore the "
-            "per-NPC grouping when forming the output array — it's just for "
-            "your reference). No other text, no markdown fences."
-        )
-        user_prompt = "Lines to rewrite:\n" + "\n".join(prompt_sections)
-
-        result = self._ai_generate_sync(system_prompt, user_prompt, temperature=0.8)
-        if not result["success"]:
-            return files  # silent fallback to templated dialogue
-
-        try:
-            raw = result["text"].strip()
-            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
-            rewritten = _json.loads(raw)
-            if not isinstance(rewritten, list) or len(rewritten) != len(flat_lines):
-                return files  # shape mismatch — don't risk a bad splice
-        except Exception:
-            return files  # unparseable — silent fallback
-
-        # Splice rewrites back in per-file, in original document order, so a
-        # repeated line maps to its correct occurrence.
-        per_file_replacements = {}
-        for line, new_text in zip(flat_lines, rewritten):
-            if not isinstance(new_text, str) or not new_text.strip():
-                continue
-            per_file_replacements.setdefault(line["file_idx"], []).append(
-                (line["original"], new_text)
-            )
-
-        for fi, repls in per_file_replacements.items():
-            sql = files[fi]["sql"]
-            for original, new_text in repls:
-                old_escaped = _escape(original)
-                new_escaped = _escape(new_text)
-                sql = sql.replace(f"'{old_escaped}'", f"'{new_escaped}'", 1)
-            files[fi]["sql"] = sql
-
-        return files
-
-    def _enrich_item_descriptions(self, params: dict) -> dict:
-        """
-        Scan all reward_N_desc and ms_stageN_reward_M_desc fields.
-        If a description contains emote trigger keywords (Use, Wield, Unwield,
-        Pickup, Drop), append a structured hint so the AI generates the
-        correct WeenieFab emote YAML for that item.
-        """
-        import re
-        EMOTE_KEYWORDS = {
-            r'\bon\s+use\b':      'Use',
-            r'\bon\s+wield\b':    'Wield',
-            r'\bon\s+unwield\b':  'Unwield',
-            r'\bon\s+pickup\b':   'Pickup',
-            r'\bon\s+drop\b':     'Drop',
-            r'\bwhen\s+used\b':   'Use',
-            r'\bwhen\s+wielded\b':'Wield',
-            r'\bwhen\s+picked\b': 'Pickup',
-            r'\bwhen\s+dropped\b':'Drop',
-        }
-        EMOTE_HINT = (
-            ' [ACE EMOTE REQUIRED: Generate a WeenieFab emote YAML block '
-            'for trigger {trigger} that implements: {action}. '
-            'Use valid ACE emote actions: AwardXP, AwardLuminance, CastSpell, '
-            'Tell, Give, TakeItems, DestroyInventoryItem, InqIntStat, InqBoolStat, '
-            'SetIntStat, Motion, Sound, Spawn, FinishBarber, or compound sequences. '
-            'Output the emote block appended after the item SQL.]'
-        )
-        enriched = dict(params)
-        for key, val in params.items():
-            if not key.endswith('_desc') or not isinstance(val, str):
-                continue
-            val_lower = val.lower()
-            for pattern, trigger in EMOTE_KEYWORDS.items():
-                if re.search(pattern, val_lower):
-                    hint = EMOTE_HINT.format(trigger=trigger, action=val)
-                    if hint not in val:
-                        enriched[key] = val + hint
-                    break  # one hint per item
-        return enriched
-
     def save_quest_file(self, filename: str, sql: str) -> dict:
         """Save a single quest template output file."""
         return self._save_single_file(sql, filename)
 
-    def set_groq_base_url(self) -> dict:
-        """Pre-configure the Groq base URL in config — called when user selects Groq provider."""
-        self.config.set('base_url', GROQ_BASE_URL)
-        return {'ok': True, 'url': GROQ_BASE_URL}
+    def _update_event(self, event: str, message: str, current: int, total: int):
+        """Push an auto-updater progress event to the UI (update_progress)."""
+        if self._window:
+            import json as _json
+            payload = _json.dumps({
+                "event":   event,
+                "message": message,
+                "current": current,
+                "total":   total,
+            })
+            self._window.evaluate_js(
+                f"window.dispatchEvent(new CustomEvent('update_progress',{{detail:{payload}}}))"
+            )
 
     def download_and_install_update(self, download_url: str) -> dict:
         """
@@ -1941,18 +901,18 @@ Start with: /* ===== FILE: {fname} ===== */
             log_path = Path(os.environ.get("TEMP", str(Path.home()))) / "aceforge_update.log"
 
             # ── Download ──────────────────────────────────────────────────────
-            self._ollama_event("download_start", "Downloading update...", 0, 0)
+            self._update_event("download_start", "Downloading update...", 0, 0)
 
             def on_progress(block, block_size, total):
                 if total > 0:
                     pct = min(100, int(block * block_size * 100 / total))
                     mb  = round(block * block_size / 1024 / 1024, 1)
                     mbt = round(total / 1024 / 1024, 1)
-                    self._ollama_event("download_progress",
+                    self._update_event("download_progress",
                         "Downloading update... {} MB / {} MB".format(mb, mbt), pct, 100)
 
             urllib.request.urlretrieve(download_url, str(tmp_zip), on_progress)
-            self._ollama_event("download_done", "Download complete. Preparing installer...", 100, 100)
+            self._update_event("download_done", "Download complete. Preparing installer...", 100, 100)
 
             # ── Extract ───────────────────────────────────────────────────────
             if tmp_dir.exists():
@@ -2061,7 +1021,7 @@ Start with: /* ===== FILE: {fname} ===== */
             )
 
             # ── Signal UI ─────────────────────────────────────────────────────
-            self._ollama_event("download_done",
+            self._update_event("download_done",
                 "Update downloaded. ACEForge will now close and restart with the new version.",
                 100, 100)
 
@@ -2125,325 +1085,6 @@ Start with: /* ===== FILE: {fname} ===== */
         except Exception as e:
             return {"success": False, "error": str(e)}
 
-    # ── AI Generation ─────────────────────────────────────────────────────────
-
-    def start_generation(self, prompt: str, content_type: str) -> dict:
-        if self._generating:
-            return {"success": False, "error": "Already generating."}
-        if not self.config.api_key:
-            return {"success": False, "error": "No API key configured. Open Settings and add your API key."}
-
-        self._generating = True
-        # Clear any stale chunks from previous run
-        while not self._chunk_queue.empty():
-            try: self._chunk_queue.get_nowait()
-            except: break
-        self.api_client.update_credentials(
-            api_key=self.config.api_key,
-            model=self.config.model,
-            provider=self.config.provider,
-            base_url=self.config.base_url,
-        )
-
-        # Detect local model — Ollama or compatible with ollama_mode flag
-        provider   = self.config.get("provider", "anthropic")
-        ollama_mode = self.config.get("ollama_mode", False)
-        is_local   = provider == "ollama" or bool(ollama_mode)
-
-        # Extract keywords from prompt and find matching base-game weenies
-        try:
-            content_type = content_type or "creature"
-            weenie_context = self._build_weenie_context(prompt, content_type)
-            system_prompt = self.skill_loader.build_system_prompt(
-                content_type=content_type,
-                server_name=self.config.server_name,
-                wcid_ranges=self.config.get_wcid_ranges(),
-                author=self.config.get("author", ""),
-                weenie_context=weenie_context,
-                is_local=is_local,
-                base_wcid_ranges=self.config.get_base_wcid_ranges(),
-            )
-        except Exception as e:
-            self._generating = False
-            return {"success": False, "error": f"Prompt build error: {e}"}
-
-        try:
-            threading.Thread(
-                target=self.api_client.stream_generate,
-                args=(system_prompt, prompt, self._on_chunk, self._on_done, self._on_error),
-                daemon=True,
-            ).start()
-        except Exception as e:
-            self._generating = False
-            return {"success": False, "error": f"Failed to start generation: {e}"}
-        return {"success": True}
-
-    def _build_weenie_context(self, prompt: str, content_type: str) -> str:
-        """
-        Search the weenie index for base-game weenies relevant to the prompt.
-        Injects 2-4 matching weenie SQL files as format/value references.
-        """
-        try:
-            import re
-            # Extract likely creature/item names from the prompt
-            # Strip common adjectives and focus on noun phrases
-            words = re.findall(r"[A-Za-z][a-z]{2,}", prompt)
-            # Filter stop words
-            STOP = {"level","high","low","with","that","this","from","into","the",
-                    "and","for","has","are","can","will","give","make","create",
-                    "drop","loot","kill","quest","named","custom","new","about",
-                    "like","some","each","them","item","creature","weapon","armor"}
-            keywords = [w for w in words if w.lower() not in STOP]
-
-            # Search for each keyword, collect unique results
-            seen_wcids = set()
-            results = []
-            for kw in keywords[:8]:
-                matches = self.skill_loader.search_weenies(kw, max_results=2)
-                for m in matches:
-                    if m["w"] not in seen_wcids:
-                        seen_wcids.add(m["w"])
-                        results.append(m)
-                if len(results) >= 4:
-                    break
-
-            if not results:
-                return ""
-
-            # Read and concatenate matching SQL files
-            parts = []
-            for entry in results[:4]:
-                sql = self.skill_loader.get_weenie_sql(entry)
-                if sql:
-                    parts.append(f"/* WCID {entry['w']} — {entry['n']} ({entry['f'].split('/')[0]}) */")
-                    parts.append(sql.strip())
-                    parts.append("")
-
-            return "\n".join(parts)
-        except Exception:
-            return ""
-
-    # ── Ollama Setup & Management ─────────────────────────────────────────────
-
-    def check_ollama(self) -> dict:
-        """
-        Full Ollama status check. Returns:
-          installed  — ollama binary found
-          running    — localhost:11434 is responding
-          models     — list of locally installed model names
-          path       — path to ollama binary (or empty)
-          recommended — recommended models with name/size/desc
-        """
-        import shutil, urllib.request, json as _json, os
-
-        RECOMMENDED = [
-            {"id": "qwen2.5-coder:7b",  "label": "Qwen 2.5 Coder 7B",  "size": "4.5 GB",
-             "desc": "Best for SQL — trained on structured data and code schemas. Recommended."},
-            {"id": "codellama:7b",       "label": "CodeLlama 7B",        "size": "3.8 GB",
-             "desc": "Meta's code-focused model. Good SQL, reliable formatting."},
-            {"id": "llama3.2:3b",        "label": "Llama 3.2 3B",        "size": "2.0 GB",
-             "desc": "Fastest, lowest RAM. Less accurate for complex quest chains."},
-        ]
-
-        # Find binary
-        path = shutil.which("ollama") or ""
-        if not path:
-            win_path = os.path.join(
-                os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe"
-            )
-            if os.path.exists(win_path):
-                path = win_path
-
-        installed = bool(path)
-
-        # Check if running
-        running = False
-        models  = []
-        try:
-            req = urllib.request.Request(
-                "http://localhost:11434/api/tags",
-                headers={"Content-Type": "application/json"}
-            )
-            with urllib.request.urlopen(req, timeout=2) as resp:
-                data = _json.loads(resp.read())
-                running = True
-                models  = [m["name"] for m in data.get("models", [])]
-        except Exception:
-            pass
-
-        return {
-            "installed":    installed,
-            "running":      running,
-            "models":       models,
-            "path":         path,
-            "recommended":  RECOMMENDED,
-        }
-
-    def launch_ollama(self) -> dict:
-        """Start `ollama serve` as a background subprocess, then wait until ready."""
-        import subprocess, time, urllib.request, shutil, os
-
-        path = shutil.which("ollama") or os.path.join(
-            os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe"
-        )
-        if not path or not os.path.exists(path):
-            return {"success": False, "error": "Ollama binary not found. Please install it first."}
-
-        try:
-            # Start silently (no console window on Windows)
-            flags = 0
-            if hasattr(subprocess, "CREATE_NO_WINDOW"):
-                flags = subprocess.CREATE_NO_WINDOW
-            subprocess.Popen(
-                [path, "serve"],
-                creationflags=flags,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-        # Poll until ready (up to 15 seconds)
-        for _ in range(15):
-            time.sleep(1)
-            try:
-                urllib.request.urlopen("http://localhost:11434/", timeout=1)
-                return {"success": True, "message": "Ollama started successfully"}
-            except Exception:
-                pass
-
-        return {"success": False, "error": "Ollama started but did not respond in time. Try again."}
-
-    def install_ollama(self) -> dict:
-        """
-        Download OllamaSetup.exe and launch the installer.
-        Streams download progress via ollama_progress events.
-        """
-        import urllib.request, tempfile, os, subprocess
-
-        URL  = "https://ollama.com/download/OllamaSetup.exe"
-        dest = os.path.join(tempfile.gettempdir(), "OllamaSetup.exe")
-
-        self._ollama_event("download_start", "Downloading Ollama installer…", 0, 0)
-        try:
-            def on_progress(block, block_size, total):
-                if total > 0:
-                    pct = min(100, int(block * block_size * 100 / total))
-                    mb_done = round(block * block_size / 1024 / 1024, 1)
-                    mb_total = round(total / 1024 / 1024, 1)
-                    self._ollama_event(
-                        "download_progress",
-                        f"Downloading Ollama… {mb_done} MB / {mb_total} MB",
-                        pct, 100
-                    )
-            urllib.request.urlretrieve(URL, dest, on_progress)
-        except Exception as e:
-            return {"success": False, "error": f"Download failed: {e}"}
-
-        self._ollama_event("download_done", "Launching installer…", 100, 100)
-
-        try:
-            subprocess.Popen([dest], shell=False)
-            return {
-                "success": True,
-                "message": "Installer launched. Complete installation, then click 'Check Again'."
-            }
-        except Exception as e:
-            return {"success": False, "error": f"Could not launch installer: {e}"}
-
-    def pull_ollama_model(self, model: str) -> dict:
-        """
-        Run `ollama pull MODEL` and stream progress via ollama_progress events.
-        Runs in a background thread so the UI stays responsive.
-        """
-        import subprocess, threading, re, shutil, os
-
-        path = shutil.which("ollama") or os.path.join(
-            os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe"
-        )
-        if not path:
-            return {"success": False, "error": "Ollama not found."}
-
-        def _run():
-            try:
-                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                proc = subprocess.Popen(
-                    [path, "pull", model],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    creationflags=flags,
-                    encoding="utf-8",
-                    errors="replace",   # swap undecodable bytes with ? instead of crashing
-                )
-                last_pct = -1
-                for line in proc.stdout:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    # Parse: "pulling abc123...  42% ▕███▏  1.8 GB/4.5 GB"
-                    m = re.search(r"(\d+)%", line)
-                    gb = re.search(r"([\d.]+\s*GB/[\d.]+\s*GB)", line)
-                    if m:
-                        pct = int(m.group(1))
-                        size_label = gb.group(1) if gb else ""
-                        if pct != last_pct:
-                            last_pct = pct
-                            self._ollama_event(
-                                "pull_progress",
-                                f"Downloading {model}… {size_label or str(pct)+'%'}",
-                                pct, 100
-                            )
-                    elif line:
-                        self._ollama_event("pull_status", line, last_pct if last_pct >= 0 else 0, 100)
-
-                proc.wait()
-                if proc.returncode == 0:
-                    self._ollama_event("pull_done", f"{model} installed and ready", 100, 100)
-                    # Auto-configure ACEForge to use this model
-                    self.config.set("provider",   "compatible")
-                    self.config.set("base_url",   "http://localhost:11434/v1")
-                    self.config.set("model",       model)
-                    self.config.set("ollama_mode", True)
-                    self.config.save()
-                    self._ollama_event("auto_configured", model, 100, 100)
-                else:
-                    self._ollama_event("pull_error", f"Pull failed (exit {proc.returncode})", 0, 100)
-            except Exception as e:
-                self._ollama_event("pull_error", str(e), 0, 100)
-
-        threading.Thread(target=_run, daemon=True).start()
-        return {"success": True, "message": f"Pulling {model} — this may take several minutes…"}
-
-    def _ollama_event(self, event: str, message: str, current: int, total: int):
-        """Send an ollama_setup event to the UI."""
-        if self._window:
-            import json as _json
-            payload = _json.dumps({
-                "event":   event,
-                "message": message,
-                "current": current,
-                "total":   total,
-            })
-            self._window.evaluate_js(
-                f"window.dispatchEvent(new CustomEvent('ollama_setup',{{detail:{payload}}}))"
-            )
-
-    def _lib_progress(self, message: str, current: int, total: int):
-        """Push a library installation progress event to the UI."""
-        if self._window:
-            import json as _json
-            payload = _json.dumps({"message": message, "current": current, "total": total})
-            self._window.evaluate_js(
-                f"window.dispatchEvent(new CustomEvent('lib_progress',{{detail:{payload}}}))"
-            )
-
-    def stop_generation(self) -> dict:
-        if self._agent_loop:
-            self._agent_loop.stop()
-        self._generating = False
-        return {"success": True}
-
-
     # ── Emote Script Post-Processor ───────────────────────────────────────────
 
     def _process_emote_scripts(self, text: str) -> str:
@@ -2498,42 +1139,6 @@ Start with: /* ===== FILE: {fname} ===== */
         if n_blocks:
             print(f'[EMOTE] converted {n_blocks} emote block(s)', flush=True)
         return converted
-
-    def _on_chunk(self, text: str):
-        if not self._generating:
-            return
-        self._chunk_queue.put({"type": "chunk", "text": text})
-        print(f"[API] chunk queued: {len(text)} chars, queue size ~{self._chunk_queue.qsize()}", flush=True)
-
-    def _on_done(self, text: str):
-        self._generating = False
-        text = self._process_emote_scripts(text)   # convert WeenieFab blocks → SQL
-        self._last_ai_response = text              # store full text Python-side (avoid bridge size limit)
-        stripped = text.rstrip()
-        looks_truncated = bool(stripped) and not any(
-            stripped.endswith(s) for s in (";", "*/", "---", "```")
-        )
-        self._chunk_queue.put({"type": "done", "truncated": looks_truncated})
-        print(f"[API] done queued, total chars: {len(text)}", flush=True)
-
-    def _on_error(self, message: str):
-        self._generating = False
-        self._chunk_queue.put({"type": "error", "message": message})
-        print(f"[API] error queued: {message}", flush=True)
-
-    def poll_generation(self) -> dict:
-        """Called by JS every 100ms — drains the queue and returns all pending items."""
-        items = []
-        try:
-            while True:
-                items.append(self._chunk_queue.get_nowait())
-        except queue.Empty:
-            pass
-        if items:
-            print(f"[API] poll returning {len(items)} items", flush=True)
-        return {"items": items, "generating": self._generating}
-
-
 
     # ── DAT Loader — 3D model preview ────────────────────────────────────────
 
@@ -4534,8 +3139,8 @@ Start with: /* ===== FILE: {fname} ===== */
 
 
     def ping(self) -> dict:
-        """Connectivity test — confirms new code is loaded."""
-        return {"ok": True, "version": "2.1.polling", "queue_ready": hasattr(self, "_chunk_queue")}
+        """Connectivity test — confirms the Python API bridge is live."""
+        return {"ok": True}
 
 
     # ── World Placement — put weenies in the world ───────────────────────────

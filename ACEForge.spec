@@ -53,43 +53,26 @@ print(f"[spec] Bundling {len(web_datas)} web file(s): {[d[0] for d in web_datas]
 print(f"[spec] Bundling {len(ref_datas)} reference file(s)")
 print(f"[spec] Bundling {len(modforge_datas)} ModForge runtime file(s)")
 
-# Collect all submodules and data for packages that use dynamic imports
-from PyInstaller.utils.hooks import collect_all, collect_submodules
-openai_datas, openai_binaries, openai_hiddenimports = collect_all('openai')
-anthropic_datas, anthropic_binaries, anthropic_hiddenimports = collect_all('anthropic')
-httpx_datas, httpx_binaries, httpx_hiddenimports = collect_all('httpx')
-httpcore_datas, httpcore_binaries, httpcore_hiddenimports = collect_all('httpcore')
-
 a = Analysis(
     ['aceforge/main.py'],
     pathex=['.'],
-    binaries=openai_binaries + anthropic_binaries + httpx_binaries + httpcore_binaries,
-    datas=ref_datas + web_datas + modforge_datas + icon_datas + openai_datas + anthropic_datas + httpx_datas + httpcore_datas,
+    binaries=[],
+    datas=ref_datas + web_datas + modforge_datas + icon_datas,
     hiddenimports=[
-        'anthropic',
-        'openai',
-        'openai.resources',
-        'openai.resources.chat',
-        'openai.resources.chat.completions',
-        'openai._streaming',
-        'openai._client',
-        'google.generativeai',
-        'google.ai.generativelanguage_v1beta',
-        'httpx',
-        'httpcore',
-        'anyio',
-        'anyio.streams',
-        'anyio.streams.memory',
         'webview',
         'webview.platforms.winforms',
         'webview.platforms.edgechromium',
         'clr',
         'pythonnet',
-    ] + openai_hiddenimports + anthropic_hiddenimports + httpx_hiddenimports + httpcore_hiddenimports,
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['customtkinter', 'tkinter', 'PIL'],
+    # The LLM SDKs were removed with the AI features; exclude them so a lingering
+    # dev-env install can't be auto-bundled and bloat the exe.
+    excludes=['customtkinter', 'tkinter', 'PIL',
+              'anthropic', 'openai', 'google', 'google.generativeai',
+              'httpx', 'httpcore', 'anyio'],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

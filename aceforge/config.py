@@ -36,13 +36,7 @@ DEFAULT_BASE_WCID_RANGES = [
 ]
 
 DEFAULT_CONFIG = {
-    # Provider: "anthropic" | "openai" | "compatible"
-    "provider":    "ollama",
-    "api_key":     "",
-    "model":       "claude-sonnet-4-20250514",
-    "base_url":    "",          # only used for "compatible" provider
     "auto_open_folder": True,
-    "ollama_mode": False,
     "server_name": "Server Name",
     "author":      "",
     "output_dir":  str(Path.home() / "Documents" / "ACEForge" / "output"),
@@ -96,12 +90,6 @@ class Config:
                 for key, val in DEFAULT_CONFIG.items():
                     if key not in data:
                         data[key] = val
-                # Self-heal a stale provider value from before the cloud
-                # provider picker was removed — every code path now assumes
-                # Ollama, so a leftover "anthropic"/"openai"/"groq" value
-                # would otherwise cause the API client to misconfigure itself.
-                if data.get("provider") not in ("ollama", "compatible"):
-                    data["provider"] = "ollama"
                 for key, val in DEFAULT_WCID_RANGES.items():
                     if key not in data.get("wcid_ranges", {}):
                         data.setdefault("wcid_ranges", {})[key] = val
@@ -123,38 +111,6 @@ class Config:
     # ── Typed accessors ───────────────────────────────────────────────────────
 
     @property
-    def provider(self) -> str:
-        return self._data.get("provider", "ollama")
-
-    @provider.setter
-    def provider(self, value: str):
-        self._data["provider"] = value
-
-    @property
-    def api_key(self) -> str:
-        return self._data.get("api_key", "")
-
-    @api_key.setter
-    def api_key(self, value: str):
-        self._data["api_key"] = value
-
-    @property
-    def model(self) -> str:
-        return self._data.get("model", "claude-sonnet-4-20250514")
-
-    @model.setter
-    def model(self, value: str):
-        self._data["model"] = value
-
-    @property
-    def base_url(self) -> str:
-        return self._data.get("base_url", "")
-
-    @base_url.setter
-    def base_url(self, value: str):
-        self._data["base_url"] = value
-
-    @property
     def server_name(self) -> str:
         return self._data.get("server_name", "Server Name")
 
@@ -165,12 +121,6 @@ class Config:
     @property
     def output_dir(self) -> str:
         return self._data.get("output_dir", str(Path.home() / "Documents" / "ACEForge" / "output"))
-
-    @property
-    def lore_dir(self) -> Path:
-        d = Path(self._path).parent / "conversations"
-        d.mkdir(parents=True, exist_ok=True)
-        return d
 
     @output_dir.setter
     def output_dir(self, value: str):

@@ -803,8 +803,8 @@ def json_to_sql(data: dict | str, filename: str = "") -> str:
         sections.append("")
         sections.append(_emit_position(wcid, position))
 
-    # Emotes are generated separately by AgentLoop._generate_emotes()
-    # and appended after JSON→SQL conversion — not embedded in JSON.
+    # Emotes are authored separately (as WeenieFab emote blocks) and appended
+    # after JSON→SQL conversion — not embedded in the JSON.
 
     sections.append("")  # trailing newline
     return "\n".join(sections)
