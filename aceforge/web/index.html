@@ -3100,11 +3100,14 @@ function buildEventProps(){
       ${inp}</div>`;
   }
   return `<div class="sec"><div class="sh"><div class="st">Event Properties</div><div class="sl"></div></div>
-    <p class="note" style="margin-bottom:10px">Event names must be a single word with no spaces. State 3 = Off (default off), 2 = On.</p>
+    <p class="note" style="margin-bottom:10px">Event names must be a single word with no spaces. GameEventState: 3 = Off (default), 4 = On.</p>
     ${row('Event Name','fEvtName','text','NewEvent','name')}
     ${row('Start Time (-1 = any)','fEvtStart','number','-1','start_Time')}
     ${row('End Time (-1 = any)','fEvtEnd','number','-1','end_Time')}
-    ${row('State (2=On, 3=Off)','fEvtState','number','3','state')}
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--border-lt)">
+      <span style="font-family:var(--ui-font);font-size:10px;font-weight:700;letter-spacing:.06em;color:var(--ink-dim)">State <span class="fc">state</span></span>
+      <select id="fEvtState" style="width:260px" onchange="regen()">${opt(GAME_EVENT_STATE,g('fEvtState','3'))}</select>
+    </div>
     ${row('Last Modified','fEvtModified','text',(function(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+':'+String(d.getSeconds()).padStart(2,'0');})(),'last_Modified')}
   </div>`;
 }
@@ -3470,7 +3473,7 @@ function buildRecipeProps(){
   <div class="sh" style="margin-top:14px"><div class="st">Requirements</div><div class="sl"></div></div>
   <p class="note" style="margin-bottom:8px">The Type dropdown controls which SQL requirements table receives the row (Int/Bool/Float/String).</p>
   ${reqRows}
-  <button class="add-btn" onclick="recipeReqs.push({type:1,stat:105,value:1,compare:5,message:'Requirement not met!'});rebuildPanel('properties')">+ Add Requirement</button>
+  <button class="add-btn" onclick="recipeReqs.push({type:1,stat:105,value:1,compare:0,message:'Requirement not met!'});rebuildPanel('properties')">+ Add Requirement</button>
   <div class="sh" style="margin-top:14px"><div class="st">Modifications (recipe_mods)</div><div class="sl"></div></div>
   <p class="note" style="margin-bottom:8px">Values with decimals go to recipe_mods_float, whole numbers to recipe_mods_int.</p>
   ${modRows}
@@ -6464,8 +6467,10 @@ function _parseGenLoc(v){
 
 function buildGeneratorProps(){
   const timeTypeOpts=[[1,'Always'],[2,'Absolute'],[3,'Event'],[4,'Timed']];
-  const whenOpts=[[1,'Always'],[2,'On Destruction'],[3,'On Event'],[4,'On Generation']];
-  const whereOpts=[[2,'Scatter'],[4,'Specific Location'],[72,'Contain']];
+  // RegenerationType (ACE.Entity.Enum) — flags enum
+  const whenOpts=[[0,'Undef'],[1,'Destruction'],[2,'PickUp'],[4,'Death']];
+  // RegenLocationType (ACE.Entity.Enum) — flags enum
+  const whereOpts=[[0,'Undef'],[1,'OnTop'],[2,'Scatter'],[4,'Specific'],[8,'Contain'],[16,'Wield'],[32,'Shop'],[64,'Treasure'],[56,'Checkpoint'],[65,'OnTopTreasure'],[66,'ScatterTreasure'],[68,'SpecificTreasure'],[72,'ContainTreasure'],[80,'WieldTreasure'],[96,'ShopTreasure']];
   const destrOpts=[[0,'None'],[1,'SetToRegen'],[2,'Destroy'],[3,'Freeze'],[4,'DontRegen']];
   const curTimeType=parseInt(g('fGenTimeType','1'))||1;
   const isEvent=curTimeType===3||curTimeType===4;
@@ -6794,8 +6799,10 @@ var generatorRows = [];
 // Each row: {prob, wcid, delay, initCreate, maxCreate, whenCreate, whereCreate,
 //            stackSize, paletteId, shade, cellId, ox, oy, oz, aw, ax, ay, az}
 
-var WHEN_CREATE_NAMES = {0:'Never',1:'Always',2:'Pick Up',3:'Destruction',4:'Heartbeat',5:'Link',6:'Unlock',7:'Open',8:'Close',9:'Talk',10:'NPCLike',11:'NPCHate',12:'Enter',13:'Exit'};
-var WHERE_CREATE_NAMES = {0:'Undef',1:'ContainedObject',2:'InContainer',3:'SomeWhereNearby',4:'Specific',5:'Scatter',6:'OnChest',7:'InObject'};
+// when_Create uses RegenerationType (ACE.Entity.Enum) — flags enum
+var WHEN_CREATE_NAMES = {0:'Undef',1:'Destruction',2:'PickUp',4:'Death'};
+// where_Create uses RegenLocationType (ACE.Entity.Enum) — flags enum
+var WHERE_CREATE_NAMES = {0:'Undef',1:'OnTop',2:'Scatter',4:'Specific',8:'Contain',16:'Wield',32:'Shop',64:'Treasure',56:'Checkpoint',65:'OnTopTreasure',66:'ScatterTreasure',68:'SpecificTreasure',72:'ContainTreasure',80:'WieldTreasure',96:'ShopTreasure'};
 
 function _parseGeneratorSQL(sql){
   generatorRows = [];
@@ -8145,6 +8152,7 @@ function openTemplateModal(){
     ov.style.display='flex';
     _tmplWcidAuto = true;                                   // fresh open re-suggests
     var nEl = document.getElementById('tmplName'); if(nEl) nEl.value='';
+    _tmplWirePreview();
     _tmplSwitchGroup('Creature');
   }
 }
@@ -8200,6 +8208,7 @@ function _tmplSwitchGroup(g){
   _tmplRenderTabs();
   _tmplRenderOptions();
   _tmplSuggestWcid(false);         // refresh WCID suggestion for the new category
+  _tmplRenderPreview();
 }
 function _tmplSwitchType(t){
   _tmplType=t;
@@ -8207,6 +8216,7 @@ function _tmplSwitchType(t){
   _tmplRenderTabs();
   _tmplRenderOptions();
   _tmplSuggestWcid(false);
+  _tmplRenderPreview();
 }
 
 function _tmplIconUrl(didHex){
@@ -8523,7 +8533,7 @@ function _tmplSuggestWcid(force){
   if(!el) return;
   if(!force && !_tmplWcidAuto && el.value) return;        // respect a manual entry
   var r = _tmplWcidRangeForType();
-  var setVal = function(v){ el.value = v; _tmplWcidAuto = true; };
+  var setVal = function(v){ el.value = v; _tmplWcidAuto = true; try{ _tmplRenderPreview(); }catch(e){} };
   setVal(parseInt(r.min) || 800000);
   if(window.pywebview && window.pywebview.api && window.pywebview.api.search_saved_items){
     try{
@@ -8570,6 +8580,89 @@ function _tmplApplyWcidName(sql){
     sql = sql.replace(/(,\s*1,\s*')(?:[^']|'')*('\)\s*\/\* Name \*\/)/, '$1'+esc+'$2');
   }
   return sql;
+}
+
+// ── Live preview ─────────────────────────────────────────────────────────────
+// Count the value rows in a table's INSERT block (each row starts "(<digit>").
+function _tmplCountRows(sql, table){
+  var m = sql.match(new RegExp('INSERT INTO `'+table+'`[\\s\\S]*?;'));
+  if(!m) return 0;
+  var t = m[0].match(/\(\s*\d/g);
+  return t ? t.length : 0;
+}
+
+// Render a summary of exactly what Load Template will import, built from the
+// same SQL the loader uses (so WCID + Name reflect the live fields).
+function _tmplRenderPreview(){
+  var el = document.getElementById('tmplPreview');
+  if(!el) return;
+  var sql;
+  try { sql = _tmplApplyWcidName(_buildTemplateSql()); } catch(e){ sql = null; }
+  if(!sql){ el.innerHTML = '<div class="note" style="margin:0">Preview unavailable for this type.</div>'; return; }
+
+  var wcid = _tmplDetectBaseWcid(sql) || '—';
+  var nm = (sql.match(/,\s*1,\s*'((?:[^']|'')*)'\)\s*\/\* Name \*\//) || [])[1];
+  nm = nm ? nm.replace(/''/g, "'") : '(unnamed)';
+  // Type + class name from the weenie header only (anchored to its own ;),
+  // mapping the `type` int via WEENIE_TYPES; fall back to an inline /* */ label.
+  var hdr = (sql.match(/INSERT INTO `weenie`[\s\S]*?;/) || [])[0] || '';
+  var cls = (hdr.match(/VALUES\s*\(\s*\d+\s*,\s*'([^']*)'/) || [])[1] || '';
+  // Prefer the author's inline /* label */ (present on all built-in templates);
+  // fall back to the `type` int via WEENIE_TYPES for verbatim SQL without one.
+  var typeLabel = (hdr.match(/\/\*\s*([^*]+?)\s*\*\//) || [])[1] || '';
+  if(!typeLabel){
+    var typeNum = parseInt((hdr.match(/VALUES\s*\(\s*\d+\s*,\s*'[^']*'\s*,\s*(\d+)/) || [])[1]);
+    if(typeof WEENIE_TYPES !== 'undefined' && WEENIE_TYPES){
+      var te = WEENIE_TYPES.find(function(x){ return x[0] === typeNum; });
+      if(te) typeLabel = te[1];
+    }
+  }
+  if(!typeLabel) typeLabel = 'Weenie';
+
+  var props = _tmplCountRows(sql,'weenie_properties_int')
+            + _tmplCountRows(sql,'weenie_properties_int64')
+            + _tmplCountRows(sql,'weenie_properties_bool')
+            + _tmplCountRows(sql,'weenie_properties_float')
+            + _tmplCountRows(sql,'weenie_properties_string')
+            + _tmplCountRows(sql,'weenie_properties_d_i_d');
+  var chips = [['Properties', props]];
+  var add = function(label, table){ var n = _tmplCountRows(sql, table); if(n) chips.push([label, n]); };
+  add('Attributes','weenie_properties_attribute');
+  add('Skills','weenie_properties_skill');
+  add('Body parts','weenie_properties_body_part');
+  add('Spells','weenie_properties_spell_book');
+  add('Emotes','weenie_properties_emote_action');
+  add('Create list','weenie_properties_create_list');
+  add('Generator entries','weenie_properties_generator');
+  add('Positions','weenie_properties_position');
+
+  var chipHtml = chips.map(function(c){
+    return '<span style="display:inline-block;font-family:var(--ui-font);font-size:9px;font-weight:700;'
+      + 'letter-spacing:.03em;color:var(--ink-mid);background:var(--parch-lt);border:1px solid var(--border-lt);'
+      + 'border-radius:10px;padding:2px 8px;margin:0 4px 4px 0;white-space:nowrap">'
+      + escHtml(c[0]) + ' <span style="color:var(--crimson)">' + c[1] + '</span></span>';
+  }).join('');
+
+  el.innerHTML =
+      '<div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:6px">'
+    +   '<div style="font-family:var(--ui-font);font-size:12px;font-weight:700;color:var(--ink)">' + escHtml(nm) + '</div>'
+    +   '<div style="font-family:var(--ui-font);font-size:10px;font-weight:700;color:var(--crimson);white-space:nowrap">'
+    +     escHtml(String(typeLabel)) + ' &middot; WCID ' + escHtml(String(wcid)) + '</div>'
+    + '</div>'
+    + (cls ? '<div style="font-family:var(--mono,monospace);font-size:9px;color:var(--ink-dim);margin-bottom:6px">' + escHtml(cls) + '</div>' : '')
+    + '<div style="line-height:1.6">' + chipHtml + '</div>';
+}
+
+// Attach live-update listeners to the modal once (field edits + option changes).
+var _tmplPreviewWired = false;
+function _tmplWirePreview(){
+  if(_tmplPreviewWired) return;
+  var ov = document.getElementById('weenieTemplateModal');
+  if(!ov) return;
+  var h = function(){ try{ _tmplRenderPreview(); }catch(e){} };
+  ov.addEventListener('input', h);
+  ov.addEventListener('change', h);
+  _tmplPreviewWired = true;
 }
 
 // ── Load template ──────────────────────────────────────────────────────────
@@ -11036,19 +11129,27 @@ const REQUIREMENT_TYPE = [
   [0,'None'],[1,'IntStat'],[2,'BoolStat'],[3,'FloatStat'],
   [4,'StringStat'],[5,'SkillTrained'],[6,'SkillSpecialized'],[7,'MinItems'],
 ];
+// CompareType (ACE.Entity.Enum)
 const COMPARE_TYPE = [
-  [0,'None'],[1,'Equal'],[2,'NotEqual'],[3,'LessThan'],
-  [4,'LessThanOrEqual'],[5,'GreaterThan'],[6,'GreaterThanOrEqual'],
+  [0,'GreaterThan'],[1,'LessThanEqual'],[2,'LessThan'],[3,'GreaterThanEqual'],
+  [4,'NotEqual'],[5,'NotEqualNotExist'],[6,'Equal'],[7,'NotExist'],[8,'Exist'],
+  [9,'NotHasBits'],[10,'HasBits'],
 ];
 const MOD_TYPE = [
   [0,'None'],[1,'Int'],[2,'Float'],[3,'Bool'],[4,'String'],[5,'DID'],[6,'IID'],
 ];
+// ModificationOperation (ACE.Entity.Enum)
 const MOD_OP = [
-  [0,'None'],[1,'SetValue'],[2,'Add'],[3,'Subtract'],[4,'Multiply'],[5,'Divide'],
-  [6,'AttemptedTinker'],[7,'AddSpell'],[8,'RemoveSpell'],
+  [0,'None'],[1,'SetValue'],[2,'Add'],[3,'CopyFromSourceToTarget'],
+  [4,'CopyFromSourceToResult'],[5,'Unknown1'],[6,'Unknown2'],[7,'AddSpell'],
+  [8,'SetBitsOn'],[9,'SetBitsOff'],
 ];
 const RECIPE_SOURCE_TYPE = [
   [0,'Player'],[1,'Source'],[60,'Dye'],
+];
+// GameEventState (ACE.Entity.Enum). 3=Off (default), 4=On.
+const GAME_EVENT_STATE = [
+  [0,'Undef'],[1,'Enabled'],[2,'Disabled'],[3,'Off'],[4,'On'],
 ];
 
 
@@ -17432,6 +17533,9 @@ document.addEventListener('DOMContentLoaded', function(){
 
     <!-- Options body -->
     <div id="tmplOptions" style="padding:16px 18px;flex:1"></div>
+
+    <!-- Live preview of exactly what Load Template will import -->
+    <div id="tmplPreview" style="margin:0 18px 2px;padding:10px 12px;background:var(--parch-dk);border:1px solid var(--border-lt);border-radius:4px;flex-shrink:0"></div>
 
     <!-- Footer -->
     <div style="display:flex;gap:10px;justify-content:flex-end;
