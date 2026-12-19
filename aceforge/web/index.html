@@ -8141,7 +8141,12 @@ var STATIC_TEMPLATES = {
 
 function openTemplateModal(){
   var ov = document.getElementById('weenieTemplateModal');
-  if(ov){ ov.style.display='flex'; _tmplSwitchGroup('Creature'); }
+  if(ov){
+    ov.style.display='flex';
+    _tmplWcidAuto = true;                                   // fresh open re-suggests
+    var nEl = document.getElementById('tmplName'); if(nEl) nEl.value='';
+    _tmplSwitchGroup('Creature');
+  }
 }
 function closeTemplateModal(){
   var ov = document.getElementById('weenieTemplateModal');
@@ -8194,12 +8199,14 @@ function _tmplSwitchGroup(g){
   _tmplType=grp[1][0][0];          // first sub-type of the group
   _tmplRenderTabs();
   _tmplRenderOptions();
+  _tmplSuggestWcid(false);         // refresh WCID suggestion for the new category
 }
 function _tmplSwitchType(t){
   _tmplType=t;
   _tmplGroup=_tmplGroupOf(t);
   _tmplRenderTabs();
   _tmplRenderOptions();
+  _tmplSuggestWcid(false);
 }
 
 function _tmplIconUrl(didHex){
@@ -8494,10 +8501,82 @@ function _tmplRenderOptions(){
   });
 }
 
+// ── Name + WCID (universal, applied to every template on load) ───────────────
+var _tmplWcidAuto = true;   // false once the user types a WCID by hand
+
+// The base WCID range (from Settings) that fits the current template type.
+function _tmplWcidRangeForType(){
+  var key = (_tmplType==='creature_npc') ? 'npcs'
+          : (_tmplType==='creature_mob') ? 'creatures'
+          : 'items';
+  var ranges = (typeof _baseWcidRanges!=='undefined' && _baseWcidRanges) ? _baseWcidRanges : [];
+  return ranges.find(function(x){ return x.key===key; })
+      || ranges.find(function(x){ return x.key==='items'; })
+      || ranges[0] || {min:800000, max:809999};
+}
+
+// Fill the WCID field with a free id for the current type: synchronously the
+// range start, then (in the desktop app) the id after the highest one already
+// saved in that range. force=true (the Auto button) overrides a manual value.
+function _tmplSuggestWcid(force){
+  var el = document.getElementById('tmplWcid');
+  if(!el) return;
+  if(!force && !_tmplWcidAuto && el.value) return;        // respect a manual entry
+  var r = _tmplWcidRangeForType();
+  var setVal = function(v){ el.value = v; _tmplWcidAuto = true; };
+  setVal(parseInt(r.min) || 800000);
+  if(window.pywebview && window.pywebview.api && window.pywebview.api.search_saved_items){
+    try{
+      window.pywebview.api.search_saved_items('', 1000).then(function(res){
+        if(!_tmplWcidAuto) return;                         // user typed meanwhile
+        var items = (res && res.items) || (Array.isArray(res) ? res : []);
+        var maxUsed = 0;
+        items.forEach(function(it){
+          var w = parseInt(it && (it.wcid || it.Wcid || it.classId)) || 0;
+          if(w >= r.min && w <= r.max && w > maxUsed) maxUsed = w;
+        });
+        if(maxUsed){ var n = maxUsed + 1; if(n <= r.max) setVal(n); }
+      }).catch(function(){});
+    }catch(e){}
+  }
+}
+
+// The template's own base WCID = first weenie class id in the SQL.
+function _tmplDetectBaseWcid(sql){
+  var m = sql.match(/DELETE FROM `weenie` WHERE `class_Id`\s*=\s*(\d+)/i);
+  if(m) return parseInt(m[1]);
+  m = sql.match(/INSERT INTO `weenie`[\s\S]*?VALUES\s*\(\s*(\d+)\s*,/i);
+  if(m) return parseInt(m[1]);
+  return 0;
+}
+
+// Rebase the template onto the chosen WCID and set its Name from the modal's
+// universal fields. WCID swap is word-boundary anchored on the template's own
+// base id, so it hits every id occurrence without corrupting superstrings like
+// 1800000. Name is set on its /* Name */ row. Both are no-ops when blank.
+function _tmplApplyWcidName(sql){
+  var wEl = document.getElementById('tmplWcid');
+  var want = wEl ? (parseInt(wEl.value) || 0) : 0;
+  if(want){
+    var base = _tmplDetectBaseWcid(sql);
+    if(base && base !== want){
+      sql = sql.replace(new RegExp('\\b'+base+'\\b','g'), String(want));
+    }
+  }
+  var nEl = document.getElementById('tmplName');
+  var nm = nEl ? (nEl.value || '').trim() : '';
+  if(nm){
+    var esc = nm.replace(/'/g, "''");
+    sql = sql.replace(/(,\s*1,\s*')(?:[^']|'')*('\)\s*\/\* Name \*\/)/, '$1'+esc+'$2');
+  }
+  return sql;
+}
+
 // ── Load template ──────────────────────────────────────────────────────────
 function loadTemplate(){
   var sql = _buildTemplateSql();
   if(!sql){ toast('Could not build template SQL.',2000); return; }
+  sql = _tmplApplyWcidName(sql);     // rebase WCID + set Name from the modal
   closeTemplateModal();
   _weenieHasContent = true;
   importSQLString(sql);
@@ -17335,6 +17414,21 @@ document.addEventListener('DOMContentLoaded', function(){
          _tmplRenderTabs() from TMPL_GROUPS -->
     <div id="tmplMainTabs" style="display:flex;flex-wrap:wrap;gap:4px;padding:12px 18px 0;flex-shrink:0"></div>
     <div id="tmplSubTabs" style="display:flex;flex-wrap:wrap;gap:4px;padding:8px 18px 0;flex-shrink:0;border-bottom:1px solid var(--border-lt);padding-bottom:10px"></div>
+
+    <!-- Universal Name + WCID — applied to every template on load -->
+    <div style="padding:14px 18px 2px;flex-shrink:0;display:grid;grid-template-columns:1fr 190px;gap:12px;align-items:end">
+      <div>
+        <div class="fl" style="margin-bottom:4px">Name <span class="fc">optional — blank keeps the template default</span></div>
+        <input type="text" id="tmplName" placeholder="New weenie name" style="width:100%;box-sizing:border-box">
+      </div>
+      <div>
+        <div class="fl" style="margin-bottom:4px">WCID</div>
+        <div style="display:flex;gap:6px">
+          <input type="number" id="tmplWcid" placeholder="auto" oninput="_tmplWcidAuto=false" style="flex:1;min-width:0;box-sizing:border-box">
+          <button type="button" onclick="_tmplSuggestWcid(true)" title="Suggest the next free WCID from your configured ranges (Settings &rarr; Base WCID Ranges)" style="flex-shrink:0;padding:0 12px;font-family:var(--ui-font);font-size:10px;font-weight:700;letter-spacing:.04em;border:1px solid var(--crimson);background:transparent;color:var(--crimson);cursor:pointer;border-radius:3px">Auto</button>
+        </div>
+      </div>
+    </div>
 
     <!-- Options body -->
     <div id="tmplOptions" style="padding:16px 18px;flex:1"></div>
