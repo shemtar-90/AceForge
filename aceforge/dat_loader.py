@@ -224,6 +224,38 @@ class DatDatabase:
         self.close()
 
 
+# ── Shared, lazily-opened DAT handles ───────────────────────────────────────
+# Opening a DatDatabase walks the whole B-tree directory (indexing 100k+ files,
+# and the highres companion DAT too). That is fine to pay once, but ruinous to
+# pay per model: cycling the 3D Model Picker re-indexed the entire DAT on every
+# step. Keep one open+indexed handle per path and reuse it. This is lazy —
+# nothing opens until the first model load, so startup is untouched — and the
+# only resident cost is an index that used to be rebuilt and thrown away on
+# every single call anyway.
+_SHARED_DBS: Dict[str, "DatDatabase"] = {}
+
+
+def get_shared_db(dat_path: str) -> "DatDatabase":
+    """Return a cached, already-indexed DatDatabase for dat_path, opened once.
+
+    Callers MUST NOT close the returned instance: it is shared and reused."""
+    db = _SHARED_DBS.get(dat_path)
+    if db is None or db._stream is None:
+        db = DatDatabase(dat_path)
+        _SHARED_DBS[dat_path] = db
+    return db
+
+
+def close_shared_dbs() -> None:
+    """Close and forget every shared DAT handle (DAT-set switch or shutdown)."""
+    for _db in list(_SHARED_DBS.values()):
+        try:
+            _db.close()
+        except Exception:
+            pass
+    _SHARED_DBS.clear()
+
+
 # ── Struct helpers ────────────────────────────────────────────────────────────
 
 def _u32(data: bytes, off: int) -> Tuple[int, int]:

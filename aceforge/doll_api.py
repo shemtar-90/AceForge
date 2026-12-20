@@ -454,7 +454,7 @@ class DollMixin:
                 "top_layer":         tl if isinstance(tl, bool) else None,
             })
 
-        from aceforge.dat_loader import (cached_glb_path, DatDatabase,
+        from aceforge.dat_loader import (cached_glb_path, get_shared_db,
                                          export_setup_glb, get_or_export_glb,
                                          order_outfit)
 
@@ -478,9 +478,8 @@ class DollMixin:
         if not path or not Path(path).exists():
             return {"success": False, "error": "client_portal.dat not configured"}
 
-        db = None
         try:
-            db = DatDatabase(path)
+            db = get_shared_db(path)   # shared, already-indexed handle - never closed here
             layers = [f"0x{i['clothing_id']:08X}" for i in order_outfit(db, clean)]
             if ov:
                 glb = export_setup_glb(db, setup_id, motion_id=motion_id,
@@ -502,9 +501,3 @@ class DollMixin:
         except Exception as e:
             return {"success": False,
                     "error": f"Exception: {e}\n{traceback.format_exc()[-800:]}"}
-        finally:
-            if db is not None:
-                try:
-                    db.close()
-                except Exception:
-                    pass

@@ -116,10 +116,11 @@ class DatMixin:
     def set_portal_dat(self, path: str) -> dict:
         """Save the client_portal.dat path to config and verify it opens."""
         try:
-            from aceforge.dat_loader import DatDatabase
+            from aceforge.dat_loader import DatDatabase, close_shared_dbs
             db = DatDatabase(path)
             n  = len(db.files_by_type(0x02))
             db.close()
+            close_shared_dbs()   # drop any shared handle to the previous DAT
             self.config.set("portal_dat", path)
             self.config.save()
             return {"success": True, "setup_count": n}
@@ -186,7 +187,7 @@ class DatMixin:
             shade_f = 0.0
         shade_f = min(max(shade_f, 0.0), 1.0)
 
-        from aceforge.dat_loader import (cached_glb_path, DatDatabase,
+        from aceforge.dat_loader import (cached_glb_path, get_shared_db,
                                           get_or_export_glb, export_setup_glb,
                                           parse_setup, parse_gfxobj)
         from pathlib import Path
@@ -201,7 +202,7 @@ class DatMixin:
             return {"success": False, "error": "client_portal.dat not configured"}
 
         try:
-            db = DatDatabase(path)
+            db = get_shared_db(path)   # shared, already-indexed handle - never closed here
 
             # ── Diagnostics ───────────────────────────────────────────────────
             total_setups  = len(db.files_by_type(0x02))
@@ -222,19 +223,16 @@ class DatMixin:
 
             raw = db.read_file(setup_id)
             if raw is None:
-                db.close()
                 return {"success": False,
                         "error": f"Setup 0x{setup_id:08X} not found in DAT. {diag}"}
 
             setup = parse_setup(raw)
             if setup is None:
-                db.close()
                 return {"success": False,
                         "error": f"parse_setup returned None for 0x{setup_id:08X}. "
                                  f"Raw data: {len(raw)} bytes, first 32: {raw[:32].hex()}. {diag}"}
 
             if not setup.parts:
-                db.close()
                 return {"success": False,
                         "error": f"Setup 0x{setup_id:08X} has 0 parts. "
                                  f"Flags=0x{raw[4]:02X}{raw[5]:02X}{raw[6]:02X}{raw[7]:02X}. {diag}"}
@@ -243,7 +241,6 @@ class DatMixin:
             first_gid = setup.parts[0].gfxobj_id
             gfx_raw   = db.read_file(first_gid)
             if gfx_raw is None:
-                db.close()
                 return {"success": False,
                         "error": f"GfxObj 0x{first_gid:08X} not found (first part of setup). "
                                  f"Setup has {len(setup.parts)} parts. {diag}"}
@@ -251,12 +248,10 @@ class DatMixin:
             try:
                 gfx = parse_gfxobj(gfx_raw)
             except Exception as gfx_err:
-                db.close()
                 return {"success": False,
                         "error": f"parse_gfxobj error for 0x{first_gid:08X}: {gfx_err}. "
                                  f"Raw: {len(gfx_raw)} bytes, b8-64: {gfx_raw[8:64].hex()}"}
             if gfx is None:
-                db.close()
                 return {"success": False,
                         "error": f"parse_gfxobj returned None for 0x{first_gid:08X}. "
                                  f"Raw: {len(gfx_raw)} bytes, b8-64: {gfx_raw[8:64].hex()}"}
@@ -268,7 +263,6 @@ class DatMixin:
 
             glb_path = get_or_export_glb(db, setup_id, clothing_id, motion_id,
                                          pal_tpl, shade_f)
-            db.close()
             if glb_path is None:
                 return {"success": False,
                         "error": f"export_setup_glb returned None. {diag}{gfx_diag}"}
