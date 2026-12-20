@@ -36,8 +36,8 @@ jobs:
       - name: Verify imports
         shell: pwsh
         run: |
-          python -c "import customtkinter; print('customtkinter OK')"
-          python -c "import anthropic; print('anthropic OK')"
+          python -c "import webview; print('pywebview OK')"
+          python -c "import clr; print('pythonnet OK')"
 
       - name: Prepare reference files
         shell: pwsh
