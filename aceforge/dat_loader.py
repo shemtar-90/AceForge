@@ -28,6 +28,7 @@ import json
 import math
 import os
 import struct
+import threading
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -233,27 +234,36 @@ class DatDatabase:
 # only resident cost is an index that used to be rebuilt and thrown away on
 # every single call anyway.
 _SHARED_DBS: Dict[str, "DatDatabase"] = {}
+_SHARED_DBS_LOCK = threading.Lock()
 
 
 def get_shared_db(dat_path: str) -> "DatDatabase":
     """Return a cached, already-indexed DatDatabase for dat_path, opened once.
 
-    Callers MUST NOT close the returned instance: it is shared and reused."""
+    Callers MUST NOT close the returned instance: it is shared and reused. The
+    lock makes concurrent first-callers (e.g. the launch-time warm thread and an
+    early picker click) share a single index build instead of racing to build
+    two — the second waits for the first, then gets the cached handle."""
     db = _SHARED_DBS.get(dat_path)
-    if db is None or db._stream is None:
-        db = DatDatabase(dat_path)
-        _SHARED_DBS[dat_path] = db
-    return db
+    if db is not None and db._stream is not None:
+        return db
+    with _SHARED_DBS_LOCK:
+        db = _SHARED_DBS.get(dat_path)
+        if db is None or db._stream is None:
+            db = DatDatabase(dat_path)
+            _SHARED_DBS[dat_path] = db
+        return db
 
 
 def close_shared_dbs() -> None:
     """Close and forget every shared DAT handle (DAT-set switch or shutdown)."""
-    for _db in list(_SHARED_DBS.values()):
-        try:
-            _db.close()
-        except Exception:
-            pass
-    _SHARED_DBS.clear()
+    with _SHARED_DBS_LOCK:
+        for _db in list(_SHARED_DBS.values()):
+            try:
+                _db.close()
+            except Exception:
+                pass
+        _SHARED_DBS.clear()
 
 
 # ── Struct helpers ────────────────────────────────────────────────────────────

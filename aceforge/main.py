@@ -203,7 +203,29 @@ def main():
     # http_server=True serves local files over http://127.0.0.1 instead of file://.
     # WebView2 (the Edge engine pywebview uses on Windows) has a known bug where native
     # <select> dropdown popups silently fail to render when the page origin is file://.
-    webview.start(debug=False, private_mode=False, http_server=True, icon=icon_path if icon_path else None)
+    # Pass the warm function so pywebview runs it on a worker thread once the GUI
+    # loop is up — this is what keeps the index build off the startup path.
+    webview.start(_warm_dat_index, (api,),
+                  debug=False, private_mode=False, http_server=True,
+                  icon=icon_path if icon_path else None)
+
+
+def _warm_dat_index(api):
+    """Pre-build the DAT index in the background so the first 3D model preview is
+    fast. Runs on a pywebview worker thread AFTER the window is up, so it never
+    delays startup. Best-effort: if the user opens the model picker before this
+    finishes, get_shared_db's lock just makes that call wait for this one build
+    rather than starting a second — worst case is identical to lazy loading."""
+    import time
+    try:
+        time.sleep(2)  # let the window render and settle first
+        path = api._resolve_portal_dat()
+        if not path or not os.path.exists(path):
+            return
+        from aceforge.dat_loader import get_shared_db
+        get_shared_db(path)  # one-time index walk, off the GUI thread
+    except Exception:
+        pass
 
 
 def _show_error_window(message: str):
