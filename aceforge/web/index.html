@@ -9849,14 +9849,9 @@ function buildAdvanced(){
               +'</select>';
           }
         }
-        var _cbBtn = _isCreatureRow
-          ? '<button onclick="creatureCustomizeTextures()" '
-            +'title="Edit this creature\'s body-part textures and colours" '
-            +'style="font-family:var(--ui-font);font-size:8px;font-weight:700;'
-            +'padding:2px 8px;border:1px solid var(--crimson);background:transparent;'
-            +'color:var(--crimson);cursor:pointer;white-space:nowrap;flex-shrink:0">'
-            +'&#x1F3A8; SKIN</button>'
-          : '';
+        // Creature skin (body-part texture) editing was removed: genuinely new
+        // creature skins need DAT texture edits, which ACEForge does not do.
+        var _cbBtn = '';
         valCtrl='<div style="display:flex;align-items:center;gap:6px;">'
           +_setupPreviewBtnHtml(String(r.value||'0x00000000'))
           +_csDD+_cbBtn
@@ -16137,41 +16132,9 @@ function _cbSetupKey(doc, setupHex){
   return null;
 }
 
-// Creatures without a ClothingBase get a synthesised one; track those ids so
-// export knows it must write a NEW cb and point the weenie's DID 7 at it.
-var _cbSynthIds = {};
-
-// Entry point from Create Items: customise the CURRENT creature's body-part
-// textures. Reads its Setup (DID 1) and ClothingBase (DID 7); if it has no cb,
-// synthesises one from the Setup so it's still editable.
-function creatureCustomizeTextures(){
-  if(!window.pywebview){ toast('3D editing needs the desktop app.',3000); return; }
-  var sRow=extraDID.find(function(x){return parseInt(x.type)===1;});
-  var cRow=extraDID.find(function(x){return parseInt(x.type)===7;});
-  var setupHex=sRow?String(sRow.value||'').trim():'';
-  if(!setupHex){ toast('Pick a Creature Type / model first — no Setup DID yet.',4000); return; }
-  var cbHex=cRow?String(cRow.value||'').trim():'';
-  var nm=(document.getElementById('fClassName')||{}).value||'Creature';
-
-  _dollEnterMode('creature');
-  _dollCurBody=setupHex;
-
-  // One path for both cases: the backend merges the cb (if any) over the FULL
-  // setup so the whole body is editable, and always hands back a doc we seed —
-  // so a creature is never subject to a "not found in the DAT" load.
-  window.pywebview.api.clothingbase_creature_load(setupHex, cbHex).then(function(r){
-    if(!r.success){ toast('Could not read the creature: '+r.error,5000); return; }
-    var doc=JSON.parse(r.json);
-    _cbOrig[r.id]=JSON.parse(r.json);           // pristine, for Reset
-    if(!_cbEdits[r.id]) _cbEdits[r.id]=doc;     // preserve in-session edits on reopen
-    if(!r.has_cb) _cbSynthIds[r.id]=true;       // no real cb → export must make one
-    _dollOutfit=[{name:nm, wcid:gi('fWcid',0)||0, clothing_id:String(r.id),
-      palette_template:_cbCreaturePT(), shade:0,
-      item_type:0, valid_locations:0, clothing_priority:0}];
-    _mpOpenDoll(setupHex);
-    _cbOpen(String(r.id));
-  }).catch(function(e){ toast('Error: '+e,4000); });
-}
+// Creature skin (body-part texture) editing was removed — genuinely new
+// creature skins require DAT texture edits, which ACEForge does not do. The
+// clothing/armour recolour editor below (via CustomClothingBase) is unaffected.
 
 // Write DID type 7 (ClothingBase) onto the Create Items weenie and regen, so
 // the exported creature weenie references its new/edited ClothingBase.
@@ -16182,13 +16145,6 @@ function _cbSetWeenieClothingBase(idHex){
   if(idx>=0) extraDID[idx].value=v; else extraDID.push({type:7, value:v});
   try{ rebuildPanel('properties'); }catch(e){}
   try{ regen(); }catch(e){}
-}
-
-// The creature's PaletteTemplate (Int type 3) tints its shared setup — needed
-// so the dye preview matches what the weenie will actually show.
-function _cbCreaturePT(){
-  var r=(typeof extraInt!=='undefined'?extraInt:[]).find(function(x){return parseInt(x.type)===3;});
-  return r?(parseInt(r.value)||0):0;
 }
 
 function _cbOpen(cidHex){
