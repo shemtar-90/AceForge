@@ -47,6 +47,19 @@ class DatMixin:
         chosen = self.config.get("dat_folder", "")
         if chosen:
             folders.insert(0, Path(chosen))
+        # Highest priority: the folder of a DAT file already configured on
+        # start (Settings → Browse stores only client_portal.dat). Every file
+        # of a set lives in one folder, so the sibling cell/local/highres sit
+        # right next to it — without this, a set in a non-conventional folder
+        # (a custom ACME build, or any path not in the list above) is searched
+        # for on every call and never found, instead of just using the folder
+        # the user already pointed us at.
+        for _name, cfg_key in self._DAT_FILES.values():
+            configured = self.config.get(cfg_key, "")
+            if configured:
+                parent = Path(configured).parent
+                if parent not in folders:
+                    folders.insert(0, parent)
         return folders
 
     def _resolve_dat(self, which: str = "portal") -> str:

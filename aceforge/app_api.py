@@ -27,10 +27,9 @@ from .doll_api import DollMixin
 from .clothingbase_api import ClothingBaseMixin
 from .converter_api import ConverterMixin
 from .world_bridge_api import WorldBridgeMixin
-from .modforge_bridge_api import ModForgeBridgeMixin
 
 
-class AppAPI(ConfigMixin, GearMixin, SavedMixin, QuestMixin, DatMixin, DollMixin, ClothingBaseMixin, ConverterMixin, WorldBridgeMixin, ModForgeBridgeMixin):
+class AppAPI(ConfigMixin, GearMixin, SavedMixin, QuestMixin, DatMixin, DollMixin, ClothingBaseMixin, ConverterMixin, WorldBridgeMixin):
     def __init__(self, config: Config):
         self.config = config
         self.skill_loader = SkillLoader()

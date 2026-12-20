@@ -131,10 +131,22 @@ def _read_directory(stream: io.RawIOBase, offset: int, block_size: int,
         if obj_id and file_size:
             entries[obj_id] = DatEntry(obj_id, file_off, file_size)
 
-    # Recurse into branch directories (entry_count + 1 active branches)
-    for i in range(min(entry_count + 1, len(branches))):
-        if branches[i]:
-            _read_directory(stream, branches[i], block_size, entries)
+    # Recurse into branch directories (entry_count + 1 active branches).
+    #
+    # A node is INTERNAL only when Branches[0] != 0; otherwise it is a LEAF and
+    # has no children (ACE DatReader.ReadDirectory gates the whole recursion on
+    # Branches[0]). A leaf's Branches[1..] are not guaranteed to be zero — the
+    # directory sector can carry stale pointers from a previously freed node —
+    # so following a per-element "if branches[i]" without the Branches[0] gate
+    # walks those stale offsets back into already-visited nodes. On a DAT whose
+    # leaves are not zero-filled (client_cell_1.dat, unlike client_portal.dat)
+    # that turns the walk into a near-infinite revisit of the whole tree (tens
+    # of millions of nodes) — the "infinitely detecting" hang. Honour the leaf
+    # gate exactly as ACE does.
+    if branches[0]:
+        for i in range(min(entry_count + 1, len(branches))):
+            if branches[i]:
+                _read_directory(stream, branches[i], block_size, entries)
 
 
 class DatDatabase:

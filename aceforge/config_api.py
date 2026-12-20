@@ -301,7 +301,7 @@ class ConfigMixin:
 
     # ── Emote Script Post-Processor ───────────────────────────────────────────
 
-    APP_VERSION = "0.3.09"
+    APP_VERSION = "0.4.24"
 
     def get_version(self) -> str:
         """

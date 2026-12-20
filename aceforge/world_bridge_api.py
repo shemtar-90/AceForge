@@ -320,8 +320,3 @@ class WorldBridgeMixin:
             return world_api.remove_instance(sql_dir, lb, int(params.get("guid")))
         except Exception as e:
             return {"error": str(e)}
-
-    # ── ModForge ─────────────────────────────────────────────────────────
-    # Build ready-to-drop ACE Harmony mods from configuration. ACEForge ships a
-    # pre-compiled runtime mod per ACE flavor, so emitting is a copy plus JSON —
-    # nothing is compiled on the user's machine and there is no toolchain to fail.

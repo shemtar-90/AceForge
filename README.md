@@ -1,7 +1,7 @@
 # ACEForge
 ### Asheron's Call Content Development Tool for ACEmulator
 
-**Version 0.3.23 Beta** | Windows Desktop Application
+**Version 0.4.24 Beta** | Windows Desktop Application
 
 ---
 
