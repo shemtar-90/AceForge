@@ -2771,7 +2771,6 @@ function _itemModelPickerBanner(){
   if(extraInt.find(function(x){return parseInt(x.type)===2;})) return '';   // creature → its own picker
   if(extraDID.find(function(x){return parseInt(x.type)===1;})) return '';   // Setup row exists → inline dropdown handles it
   var ck=_curItemCatalogKey();
-  if(ck===51) return '';   // Base Item (generic) → no model picker, pick any model manually
   var list=_itemSetupList(ck);
   if(!list||!list.length) return '';
   var wtName=ck==='shield'?'Shield':(WEENIE_TYPES.find(function(p){return p[0]===ck;})||[null,'item'])[1];
@@ -8458,7 +8457,9 @@ function _tmplRenderOptions(){
       <div class="note" style="margin-bottom:0">What this tool can be used on. TargetType is a bitmask —
       combine values in the builder's TargetType row after loading.</div>`;
 
-  } else if(_tmplType === 'baseitem' || _tmplType === 'structure'){
+  } else if(_tmplType === 'baseitem'){
+    html = '<div class="note">A generic item, or a quest turn-in. After loading, set its 3D model via the Setup DID (and the Icon) in the builder.</div>';
+  } else if(_tmplType === 'structure'){
     var _stLabel = STATIC_TEMPLATES[_tmplType].label;
     html = `
       <div class="fl" style="margin-bottom:6px">3D Model</div>
@@ -9821,7 +9822,7 @@ function buildAdvanced(){
         if(!_csDD){
           var _isKey=_curItemCatalogKey();
           var _isL=_itemSetupList(_isKey);
-          if(_isL&&_isL.length&&_isKey!==51){   // Base Item (generic): no model-picker dropdown
+          if(_isL&&_isL.length){
             var _icur=String(r.value||'').toUpperCase();
             function _iu(x){return x?String(x.value||'').toUpperCase():'';}
             var _iCB=_iu(extraDID.find(function(x){return parseInt(x.type)===7;}));
